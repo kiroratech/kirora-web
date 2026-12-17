@@ -574,17 +574,7 @@ it('gives events tracked during logout() to whoever signs in next', async () => 
 it("doesn't break the page in a sandboxed frame, where the service worker can't be read", () => {
   stubLocalStorage();
   stubWebPush();
-  vi.stubGlobal('document', {
-    visibilityState: 'visible',
-    title: '',
-    referrer: '',
-    cookie: '',
-    querySelector: () => null,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-  });
-  vi.stubGlobal('addEventListener', () => undefined);
-  vi.stubGlobal('removeEventListener', () => undefined);
+  stubPage('visible');
   const sandboxed = {};
   Object.defineProperty(sandboxed, 'serviceWorker', {
     enumerable: true,
@@ -954,3 +944,140 @@ it('sends one device secret it made itself with every registration, the denied f
   expect(secrets[0]).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(new Set(secrets).size).toBe(1);
 });
+
+it('registers once back online when going offline stopped the registration at sign-in', async () => {
+  stubLocalStorage();
+  stubWebPush();
+  const goOnline = stubPage('hidden');
+  const server = fakeKirora();
+  answerDevices(server, offline);
+  const kirora = pushClient();
+
+  await kirora.identify(tokenFor('alice'));
+  expect(savedRegistration()).toBeUndefined();
+
+  server.answerFirst = undefined;
+  goOnline();
+  await vi.waitFor(() => expect(savedRegistration()).toBe('alice'));
+  expect(await kirora.getPushStatus()).toBe('enabled');
+
+  // Registered now, so coming online again sends nothing more.
+  goOnline();
+  await kirora.getPushStatus();
+  expect(deviceChanges(server.requests)).toEqual(['alice', 'alice']);
+  kirora.destroy();
+});
+
+it('registers once back online when the offline registration only fails after that', async () => {
+  stubLocalStorage();
+  stubWebPush();
+  const goOnline = stubPage('hidden');
+  const server = fakeKirora();
+  let fail: (error: Error) => void = () => undefined;
+  answerDevices(
+    server,
+    () =>
+      new Promise<never>((_resolve, reject) => {
+        fail = reject;
+      }),
+  );
+  const kirora = pushClient();
+
+  const signingIn = kirora.identify(tokenFor('alice'));
+  await vi.waitFor(() => expect(deviceChanges(server.requests)).toEqual(['alice']));
+
+  // Back online while the request is still out; it fails only afterwards.
+  server.answerFirst = undefined;
+  goOnline();
+  fail(new TypeError('Failed to fetch'));
+  await signingIn;
+
+  await vi.waitFor(() => expect(savedRegistration()).toBe('alice'));
+  expect(await kirora.getPushStatus()).toBe('enabled');
+  kirora.destroy();
+});
+
+it("doesn't retry a failed registration when the browser comes back online during logout()", async () => {
+  stubLocalStorage();
+  stubWebPush();
+  const goOnline = stubPage('visible');
+  let holding = false;
+  const server = fakeKirora((request) => holding && request.path === '/events/batch');
+  answerDevices(server, offline);
+  const kirora = pushClient();
+  await kirora.identify(tokenFor('alice'));
+  server.answerFirst = undefined;
+  kirora.track('Invoice Paid');
+
+  // Back online while logout() still waits to send the event.
+  holding = true;
+  const loggedOut = kirora.logout();
+  await vi.waitFor(() => expect(server.held).toHaveLength(1));
+  goOnline();
+  await kirora.getPushStatus();
+  holding = false;
+  server.release();
+  await loggedOut;
+
+  expect(deviceChanges(server.requests).filter((change) => change === 'alice')).toEqual([
+    'alice',
+  ]);
+  kirora.destroy();
+});
+
+it('tells the app when the token is refused as registration is tried again online', async () => {
+  stubLocalStorage();
+  stubWebPush();
+  const goOnline = stubPage('hidden');
+  const server = fakeKirora();
+  answerDevices(server, offline);
+  const failures: string[] = [];
+  const kirora = pushClient({
+    onAuthenticationFailed: (reason) => failures.push(reason),
+  });
+  await kirora.identify(tokenFor('alice'));
+
+  answerDevices(server, () => Promise.resolve(new Response(null, { status: 401 })));
+  goOnline();
+  await vi.waitFor(() => expect(failures).toEqual(['refused']));
+  kirora.destroy();
+});
+
+/** Answers every device registration and detachment with `answer`. */
+function answerDevices(
+  server: ReturnType<typeof fakeKirora>,
+  answer: () => Promise<Response>,
+) {
+  server.answerFirst = (request) =>
+    request.path.startsWith('/devices/') ? answer() : undefined;
+}
+
+/** A request that fails as it does offline. */
+function offline(): Promise<Response> {
+  return Promise.reject(new TypeError('Failed to fetch'));
+}
+
+/** Stubs a page whose `online` listeners the returned function calls. */
+function stubPage(visibilityState: DocumentVisibilityState): () => void {
+  const onOnline: (() => void)[] = [];
+  vi.stubGlobal('document', {
+    visibilityState,
+    title: '',
+    referrer: '',
+    cookie: '',
+    querySelector: () => null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  });
+  vi.stubGlobal('addEventListener', (type: string, listener: () => void) => {
+    if (type === 'online') {
+      onOnline.push(listener);
+    }
+  });
+  vi.stubGlobal('removeEventListener', () => undefined);
+  return () => {
+    for (const listener of onOnline) {
+      listener();
+    }
+  };
+}

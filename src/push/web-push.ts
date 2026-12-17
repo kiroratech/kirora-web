@@ -168,16 +168,32 @@ export class WebPush {
   /**
    * Registers this browser for push as the user signed in now, if permission is granted,
    * or tells Kirora it's denied.
-   * Gives up as soon as someone else signs in (or nobody is), so an earlier user's
-   * registration never lands after a later one's.
+   * Gives up as soon as someone else signs in (or nobody is, or logout() starts signing
+   * them out), so an earlier user's registration never lands after a later one's or
+   * undoes a detachment.
    */
   register(): Promise<void> {
+    return this.registerInTurn(false);
+  }
+
+  /**
+   * register(), but only if the latest registration for the user signed in now failed
+   * (made offline, say). One still under way is waited for, as it may yet fail.
+   */
+  retryFailedRegistration(): Promise<void> {
+    return this.registerInTurn(true);
+  }
+
+  private registerInTurn(onlyIfFailed: boolean): Promise<void> {
     // Captured now: the registration is for this user, or nobody.
-    const { user } = this.identity;
+    const user = this.identity.owner;
     if (!user) {
       return Promise.resolve();
     }
     return this.oneAtATime(async () => {
+      if (onlyIfFailed && this.failedFor !== user) {
+        return;
+      }
       try {
         await this.registerAs(user);
         if (this.failedFor === user) {
@@ -272,7 +288,7 @@ export class WebPush {
 
   private async registerAs(user: SignedInUser): Promise<void> {
     const { options } = this;
-    const current = () => this.identity.user === user;
+    const current = () => this.identity.owner === user;
     if (!options || !current() || !webPushSupported() || this.disabled) {
       return;
     }

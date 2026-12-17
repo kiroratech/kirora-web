@@ -90,7 +90,8 @@ toggle.addEventListener('change', () => kirora.setPushEnabled(toggle.checked));
 `getPushStatus()` never prompts. It answers the browser's permission first (`denied`,
 `unanswered` or `unsupported`); with permission granted, `enabled` when this browser is
 registered for the signed-in user, and `disabled` otherwise (turned off, signed out, its
-latest registration failed, or the browser dropped its subscription).
+latest registration failed, or the browser dropped its subscription). If registration
+failed because the browser was offline, it's tried again when the browser is back online.
 
 `setPushEnabled(false)` detaches the browser (retried in the background, as `logout()`'s
 is) and cancels its subscription. `setPushEnabled(true)`, or answering
