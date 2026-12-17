@@ -177,7 +177,23 @@ export class Kirora {
     };
     const handlers = {
       onHidden: sendNow,
-      onOnline: sendNow,
+      // Also the time to retry a push registration that failed, as it does offline.
+      onOnline: () => {
+        sendNow();
+        const user = this.identity.owner;
+        if (!user) {
+          return;
+        }
+        this.push.retryFailedRegistration().catch((error: unknown) => {
+          this.log('error', 'Push registration failed', error);
+          // Reported as event delivery reports it.
+          if (error instanceof UserTokenError) {
+            this.identity.authFailed(user, 'fetch_failed');
+          } else if (isTokenRefusal(error)) {
+            this.identity.authFailed(user, 'refused');
+          }
+        });
+      },
       // Returning is activity, and time on a visible page never ends a visit. Also the
       // time to send an event too large to go while the page was hidden. A token that
       // expired while the tab was hidden, its timer held back, is replaced before
