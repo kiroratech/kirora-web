@@ -9,7 +9,7 @@ import type { InAppSignal } from '../types.js';
 import { Backoff, MAX_RETRY_MS, RETRY_MS } from '../utils/backoff.js';
 import { isPageHidden } from '../utils/page-hidden.js';
 import { withoutFragment } from '../tracking/page-context.js';
-import { MAX_TIMER_MS, withTimeout } from '../utils/timeout.js';
+import { MAX_TIMER_MS } from '../utils/timeout.js';
 import { urlOf } from '../utils/url.js';
 import { uuid } from '../utils/uuid.js';
 import { webLocks } from '../utils/web-locks.js';
@@ -828,12 +828,12 @@ export class Session {
       } catch {
         // Unavailable: asked again at the next sign-in.
       }
-      log('debug', 'In-app messages are turned off for this workspace');
+      log('debug', 'In-app messages are off for this workspace');
       // Nothing of in-app's is kept meanwhile, but answers still to be sent.
       cleanInApp(this.deps.storage, this.deps.siteStorage, this.deps.api.namespace, {
         inAppOff: true,
       });
-    } else if (isApiError(error) && error.status === 400) {
+    } else if (isApiError(error) && error.status === 400 && error.code) {
       // Refused for this SDK's version or the request's form: asking again won't help.
       log('error', "Kirora refused this SDK's in-app connection", error);
     } else {
@@ -982,7 +982,7 @@ export class Session {
     > | null;
     const { messageId, revision, dispatchId } = json ?? {};
     if (typeof messageId !== 'string' || typeof revision !== 'number') {
-      this.deps.log('debug', 'An in-app message could not be read');
+      this.deps.log('debug', 'In-app message could not be read');
       return;
     }
     this.report(
@@ -1217,18 +1217,24 @@ export class Session {
         held.confirmed = undefined;
         answer = { decision: 'show' };
       } else {
-        this.deps.log('debug', `Confirming in-app message ${delivery.messageId}`);
-        answer = await withTimeout(
-          this.deps.api.request<ConfirmAnswer>('POST', confirmPath(delivery.messageId), {
+        this.deps.log('debug', `In-app message ${delivery.messageId} to confirm`);
+        // The limit is for Kirora's answer: the app may take longer to give a new token.
+        answer = await this.deps.api.request<ConfirmAnswer>(
+          'POST',
+          confirmPath(delivery.messageId),
+          {
             body: { revision: delivery.revision, streamId: this.streamId },
             as: this.user,
             timeoutMs: CONFIRM_TIMEOUT_MS,
-          }),
-          CONFIRM_TIMEOUT_MS,
+          },
         );
       }
     } catch (error) {
-      this.deps.log('debug', 'In-app message not confirmed; trying again later', error);
+      this.deps.log(
+        'debug',
+        'In-app message could not be confirmed; trying again later',
+        error,
+      );
       held.notBefore = Date.now() + held.backoff.failed(retryAfterOf(error));
       return;
     }
@@ -1361,7 +1367,7 @@ export class Session {
             `/in-app/messages/${encodeURIComponent(delivery.messageId)}/follow-on`,
             { componentId },
           ).catch((error: unknown) =>
-            this.deps.log('debug', 'The next in-app message could not be shown', error),
+            this.deps.log('debug', 'In-app message could not be shown', error),
           ),
       });
       this.shown.set(delivery.messageId, display);

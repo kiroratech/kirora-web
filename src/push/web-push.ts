@@ -7,6 +7,7 @@ import {
   isSettledRefusal,
   isTokenRefusal,
   KiroraApiError,
+  mayPass,
   KiroraError,
   retryAfterOf,
 } from '../errors.js';
@@ -640,9 +641,8 @@ export class WebPush {
    * failure may pass and a day hasn't gone by; logs it otherwise. True if it will.
    */
   private retryCleanup(cleanup: Cleanup, error: unknown, first: boolean): boolean {
-    const retryable = !(error instanceof KiroraApiError) || error.retryable;
     const retryAt = Date.now() + Math.max(cleanup.retryDelayMs, retryAfterOf(error));
-    if (!retryable || retryAt > cleanup.giveUpAt) {
+    if (!mayPass(error) || retryAt > cleanup.giveUpAt) {
       this.log('error', "Couldn't detach this browser from the signed-out user", error);
       return false;
     }

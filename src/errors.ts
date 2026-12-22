@@ -64,6 +64,14 @@ export function isUserTokenError(error: unknown): error is UserTokenError {
   return error instanceof Error && error.name === 'UserTokenError';
 }
 
+/**
+ * @internal Whether the same call may succeed later: Kirora couldn't be reached or says
+ * so, or a refusal isn't Kirora's, whose own have a code (a Wi-Fi sign-in page's, say).
+ */
+export function mayPass(error: unknown): boolean {
+  return !isApiError(error) || error.retryable || (!error.code && !isTokenRefusal(error));
+}
+
 /** @internal How long Kirora asked to be left alone (`Retry-After`), or 0. */
 export function retryAfterOf(error: unknown): number {
   return (isApiError(error) && error.retryAfterMs) || 0;

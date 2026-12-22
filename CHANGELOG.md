@@ -132,6 +132,8 @@ workspace doesn't use in-app messages yet; it then stops until the tab closes. S
   ends the tour until the next visit.
 - A message's steps can show on pages of their own: the message waits, and goes on
   from that step when one of its pages opens during the visit.
+- After `logout()`, the SDK tries again to remove the browser's push registration when
+  something other than Kirora refuses the request, such as a Wi-Fi sign-in page.
 
 ## 0.1.0
 

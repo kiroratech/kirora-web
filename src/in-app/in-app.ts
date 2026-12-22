@@ -1,6 +1,6 @@
 // In-app messages and the inbox for whoever is here now: the user signed in, or a visitor.
 
-import { isApiError, retryAfterOf } from '../errors.js';
+import { isApiError, mayPass, retryAfterOf } from '../errors.js';
 import type { SignedInUser } from '../identity/identity.js';
 import { readJson } from '../storage/device-storage.js';
 import { STORAGE_KEYS } from '../storage/keys.js';
@@ -243,34 +243,29 @@ export class InApp {
         body: held ? { visitorToken: held } : {},
       });
     } catch (error) {
-      if (isApiError(error) && error.status === 403) {
+      const again = mayPass(error);
+      // Not on the workspace's plan, or in-app is off.
+      const off = !again && isApiError(error) && error.status === 403;
+      this.deps.log(
+        off ? 'debug' : 'error',
+        `No visitor token; ${again ? 'trying again later' : 'waiting for sign-in'}`,
+        error,
+      );
+      if (off) {
         try {
           sessionStore()?.setItem(unavailableKey, '1');
         } catch {
           // Unavailable: asked again on the next page.
         }
-        this.deps.log(
-          'debug',
-          'Visitors are not on this workspace’s plan, or in-app is off',
+      }
+      if (again && ask === this.visitorAsks) {
+        this.visitorRetry = setTimeout(
+          () => {
+            this.visitorRetry = undefined;
+            void this.startVisitor();
+          },
+          this.visitorBackoff.failed(retryAfterOf(error)),
         );
-      } else {
-        const again = !isApiError(error) || error.retryable;
-        this.deps.log(
-          'error',
-          again
-            ? 'No visitor token; trying again later'
-            : 'No visitor token; in-app messages wait for sign-in',
-          error,
-        );
-        if (again && ask === this.visitorAsks) {
-          this.visitorRetry = setTimeout(
-            () => {
-              this.visitorRetry = undefined;
-              void this.startVisitor();
-            },
-            this.visitorBackoff.failed(retryAfterOf(error)),
-          );
-        }
       }
       return;
     } finally {

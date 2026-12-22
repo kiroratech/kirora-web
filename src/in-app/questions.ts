@@ -142,10 +142,17 @@ function parseNumber(text: string, language: string): string | undefined {
 }
 
 /**
+ * A country's letters, and what starts its numbers only when they're dialled at home: one
+ * 0, but in these countries something else, or nothing.
+ */
+const DIALLED_AT_HOME =
+  /^(HU(06)?|(RU|KZ)(8(?=\d{10}$))?|TM(8(?=\d{8}$))?|BY(80(?=\d{9}$))?|IT|SM|VA|BJ|CG|CI|GA|..0?)/;
+
+/**
  * A phone number as typed, with the country chosen beside it: the country's code goes
- * before it, without the 0 that starts a number dialled at home (except in Italy, San
- * Marino and the Vatican, where it stays). With a + or 00 of its own, it's already whole;
- * without a country, it's as typed, and Kirora reads it in the workspace's country.
+ * before it, without what is dialled only at home (the rule every SDK shares). With a +
+ * or 00 of its own, it's already whole; without a country, it's as typed, and Kirora
+ * reads it in the workspace's country.
  */
 export function phoneNumber(typed: string, country?: [string, string]): string {
   const number = plainDigits(typed.trim());
@@ -158,7 +165,11 @@ export function phoneNumber(typed: string, country?: [string, string]): string {
     return `+${digits.slice(2)}`;
   }
   const [letters, code] = country;
-  return `+${code}${/^(IT|SM|VA)$/.test(letters) ? digits : digits.replace(/^0/, '')}`;
+  const local = (letters + digits)
+    // A mobile in Argentina: 15 after the area code at home, 9 before it from abroad.
+    .replace(/^AR0?(?=\d{12}$)(11|(?!11)\d{3,4}?)15/, 'AR9$1')
+    .replace(DIALLED_AT_HOME, '');
+  return `+${code}${local}`;
 }
 
 /**

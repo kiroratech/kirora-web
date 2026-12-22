@@ -605,6 +605,21 @@ describe('checking a delivery', () => {
     // Italy keeps its 0; a + of the customer's own keeps its code.
     expect(phoneNumber('06 1234 5678', ['IT', '39'])).toBe('+390612345678');
     expect(phoneNumber('+1 202 555 0100', ['GB', '44'])).toBe('+1 202 555 0100');
+    // Without what is dialled only at home, by the cases every SDK passes.
+    const cases = JSON.parse(
+      readFileSync(
+        new URL('fixtures/in-app-phone-numbers.json', import.meta.url),
+        'utf8',
+      ),
+    ) as { country: string; code: string; typed: string; answer: string }[];
+    expect(cases).toHaveLength(27);
+    const question = { type: 'textField', inputType: 'phone' } as Question;
+    for (const { country, code, typed, answer } of cases) {
+      expect(
+        outcomeOf(question, phoneNumber(typed, [country, code]), 'en'),
+        `${country} ${typed}`,
+      ).toEqual({ answer });
+    }
     // Without a country, Kirora reads it in the workspace's.
     expect(phoneNumber('07700 900123')).toBe('07700 900123');
   });
@@ -1190,7 +1205,9 @@ function inAppSite() {
       return Promise.resolve(new Response(stream));
     }
     if (path.endsWith('/confirm')) {
-      return Promise.resolve(site.confirm()).then((data) => Response.json({ data }));
+      return Promise.resolve(site.confirm()).then((data) =>
+        data instanceof Response ? data : Response.json({ data }),
+      );
     }
     const held = site.held.get(path);
     if (held) {
@@ -1807,6 +1824,71 @@ describe('in-app messages', () => {
     await next.identify(tokenFor('alice'));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(site.connects()).toHaveLength(1);
+  });
+
+  it("connects again after a refusal that isn't Kirora's, such as a Wi-Fi sign-in page's", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const site = inAppSite();
+      const page = (status: number) => new Response('<p>Sign in</p>', { status });
+      site.connectStatuses = [page(400), page(403)];
+      const kirora = new Kirora({ clientKey: 'kirora_pk_a', logLevel: 'none' });
+      clients.push(kirora);
+      await kirora.identify(tokenFor('alice'));
+      await vi.waitFor(() => expect(site.connects()).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(site.connects()).toHaveLength(3);
+      kirora.destroy();
+
+      // Nor does it turn visitors off.
+      site.held.set('/visitors', Promise.resolve(page(403)));
+      const visitor = visitorSite();
+      clients.push(visitor);
+      visitor.setTrackingConsent(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(site.connects()).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives Kirora 3 seconds to confirm, not counting the app's time to give a new token", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const site = inAppSite();
+      let asked = 0;
+      const kirora = new Kirora({
+        clientKey: 'kirora_pk_a',
+        logLevel: 'none',
+        fetchUserToken: () => {
+          asked++;
+          return asked === 1
+            ? Promise.resolve(tokenFor('alice'))
+            : new Promise((resolve) =>
+                setTimeout(() => resolve(tokenFor('alice', 'fresh')), 5_000),
+              );
+        },
+      });
+      clients.push(kirora);
+      await kirora.identify();
+      await vi.waitFor(() => expect(site.connects()).toHaveLength(1));
+      site.stream('connected', {
+        streamId: 'str_1',
+        serverTime: new Date().toISOString(),
+        unchanged: false,
+      });
+      const { confirm } = site;
+      site.confirm = () => {
+        site.confirm = confirm;
+        return new Response(null, { status: 401 });
+      };
+      site.stream('delivery', signInModal());
+      // Refused, asked again with the new token 5 seconds later, and drawn on that answer.
+      await vi.waitFor(() => expect(screen.drawn).toHaveLength(1), 9_000);
+      expect(site.confirms()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('moves between steps, reporting each, and ignores taps just after a change', async () => {
