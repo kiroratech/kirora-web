@@ -16,7 +16,7 @@ const EMPTY: Outcome = { empty: true };
 const INVALID: Outcome = { invalid: true };
 
 /** `text` with Arabic and Persian digits as 0 to 9, as those keyboards type them. */
-const plainDigits = (text: string): string =>
+const toAsciiDigits = (text: string): string =>
   text.replace(/[\u0660-\u0669\u06F0-\u06F9]/g, (digit) =>
     String(digit.charCodeAt(0) & 15),
   );
@@ -25,7 +25,7 @@ const plainDigits = (text: string): string =>
  * `text` cut to `max` UTF-16 units, as a field's maxlength counts and Kirora checks
  * (1,000 at most), without leaving half an emoji.
  */
-export function within(text: string, max: number): string {
+export function truncate(text: string, max: number): string {
   if (text.length <= max) {
     return text;
   }
@@ -67,7 +67,7 @@ export function outcomeOf(
       // Counted as people see characters, so an emoji is one.
       return Array.from(text).length < (question.minLength ?? 0)
         ? INVALID
-        : { answer: within(text, question.maxLength) };
+        : { answer: truncate(text, question.maxLength) };
     case 'email': {
       // Up to 254 characters, no white space, one @, and a domain of two or more parts.
       const [local, domain, extra] = text.split('@');
@@ -82,7 +82,7 @@ export function outcomeOf(
         : INVALID;
     }
     case 'phone': {
-      const digits = plainDigits(text).replace(/[\s.()-]/g, '');
+      const digits = toAsciiDigits(text).replace(/[\s.()-]/g, '');
       return /^\+?\d{7,15}$/.test(digits) ? { answer: digits } : INVALID;
     }
     case 'number': {
@@ -121,7 +121,7 @@ function parseNumber(text: string, language: string): string | undefined {
   }
   // A narrow or ordinary space for a space-like separator, as people type either.
   const plain = (value: string) => (/\s/.test(value) ? ' ' : value);
-  const typed = plainDigits(text).replace(/\s/g, ' ').replace(/^−/, '-');
+  const typed = toAsciiDigits(text).replace(/\s/g, ' ').replace(/^−/, '-');
   const between = plain(group);
   const isGrouped = (whole: string) =>
     /^-?\d{1,3}(,\d{2,3})*,\d{3}$/.test(whole.split(between).join());
@@ -145,7 +145,7 @@ function parseNumber(text: string, language: string): string | undefined {
  * A country's letters, and what starts its numbers only when they're dialled at home: one
  * 0, but in these countries something else, or nothing.
  */
-const DIALLED_AT_HOME =
+const DOMESTIC_PREFIX =
   /^(HU(06)?|(RU|KZ)(8(?=\d{10}$))?|TM(8(?=\d{8}$))?|BY(80(?=\d{9}$))?|IT|SM|VA|BJ|CG|CI|GA|..0?)/;
 
 /**
@@ -155,7 +155,7 @@ const DIALLED_AT_HOME =
  * reads it in the workspace's country.
  */
 export function phoneNumber(typed: string, country?: [string, string]): string {
-  const number = plainDigits(typed.trim());
+  const number = toAsciiDigits(typed.trim());
   if (!number || !country || number.startsWith('+')) {
     return number;
   }
@@ -165,10 +165,14 @@ export function phoneNumber(typed: string, country?: [string, string]): string {
     return `+${digits.slice(2)}`;
   }
   const [letters, code] = country;
+  // Dialled at home with the country's own code before it, as in the US and Canada.
+  if (code === '1' && /^1\d{10}$/.test(digits)) {
+    return `+${digits}`;
+  }
   const local = (letters + digits)
     // A mobile in Argentina: 15 after the area code at home, 9 before it from abroad.
     .replace(/^AR0?(?=\d{12}$)(11|(?!11)\d{3,4}?)15/, 'AR9$1')
-    .replace(DIALLED_AT_HOME, '');
+    .replace(DOMESTIC_PREFIX, '');
   return `+${code}${local}`;
 }
 

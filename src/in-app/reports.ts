@@ -1,5 +1,5 @@
 import type { ClientApi } from '../api/client-api.js';
-import { isTokenRefusal, isUserTokenError, retryAfterOf } from '../errors.js';
+import { isApiError, isTokenRefusal, isUserTokenError, retryAfterOf } from '../errors.js';
 import type { Identity, SignedInUser } from '../identity/identity.js';
 import { type KeyValueStorage, readJson } from '../storage/device-storage.js';
 import type { Log } from '../utils/log.js';
@@ -41,10 +41,10 @@ export type NewReport = Omit<Report, 'reportId' | 'occurredAt'>;
  * A report waiting on the device, with the user it belongs to. `own`: a click that saves a
  * choice to the contact, which is the contact's own entry.
  */
-type Waiting = { owner: string; report: Report; own?: true };
+type WaitingReport = { owner: string; report: Report; own?: true };
 
 /** Most reports in one call (`POST /in-app/reports`). */
-const BATCH = 100;
+const MAX_BATCH_SIZE = 100;
 /**
  * Most reports kept waiting. Beyond this, the oldest of what the customer saw or did go
  * first; their answers are never dropped to make room.
@@ -78,7 +78,7 @@ export class InAppReports {
   /** Makes every tab's changes to the stored reports in turn (as the event queue's). */
   private readonly writer: CrossTabWriter;
   /** Reports added this tick, not yet stored: they're stored together, in one write. */
-  private adding: Waiting[] = [];
+  private unstored: WaitingReport[] = [];
 
   constructor(
     private readonly api: ClientApi,
@@ -100,8 +100,8 @@ export class InAppReports {
 
   /** Keeps `report` for `user` and sends it. */
   add(user: SignedInUser, report: Report, own = false): void {
-    this.adding.push({ owner: user.subject, report, ...(own && { own }) });
-    if (this.adding.length === 1) {
+    this.unstored.push({ owner: user.subject, report, ...(own && { own }) });
+    if (this.unstored.length === 1) {
       void this.change((waiting) => this.withAdding(waiting)).then(() => this.send());
     }
   }
@@ -111,20 +111,20 @@ export class InAppReports {
    * is being hidden or left, and may be gone before the lock is granted.
    */
   storeNow(): void {
-    if (this.adding.length === 0) {
+    if (this.unstored.length === 0) {
       return;
     }
     try {
-      this.writer.now(() => this.write(this.withAdding(this.read())));
+      this.writer.immediately(() => this.write(this.withAdding(this.read())));
     } catch (error) {
       this.log('debug', 'In-app reports not stored', error);
     }
   }
 
   /** `waiting` with the reports just added, which are then no longer waiting to be. */
-  private withAdding(waiting: Waiting[]): Waiting[] {
-    const all = [...waiting, ...this.adding];
-    this.adding = [];
+  private withAdding(waiting: WaitingReport[]): WaitingReport[] {
+    const all = [...waiting, ...this.unstored];
+    this.unstored = [];
     let over = all.length - MAX_WAITING;
     return over > 0
       ? all.filter(({ report, own }) => !isTracking(report, own) || over-- <= 0)
@@ -193,7 +193,7 @@ export class InAppReports {
         return;
       }
     }
-    this.backoff.succeeded();
+    this.backoff.reset();
     this.waitUntil = this.kiroraWaitUntil = 0;
   }
 
@@ -206,6 +206,7 @@ export class InAppReports {
   private async sendAllOf(user: SignedInUser): Promise<boolean> {
     // Answered in this send: never sent twice, even if storage didn't drop them.
     const answered = new Set<string>();
+    let most = MAX_BATCH_SIZE;
     for (;;) {
       const tracking = this.trackingAllowed();
       const batch = this.read()
@@ -216,7 +217,7 @@ export class InAppReports {
             // Kept from before consent was withdrawn, and not forgotten then.
             (!isTracking(report, own) || tracking),
         )
-        .slice(0, BATCH)
+        .slice(0, most)
         .map(({ report }) => report);
       if (batch.length === 0 || this.stopped || !this.canSend(user)) {
         return !this.stopped;
@@ -224,12 +225,36 @@ export class InAppReports {
       const request = (this.request = new AbortController());
       try {
         await this.api.request('POST', '/in-app/reports', {
-          body: { reports: batch },
+          body: () => {
+            // Another tab may have withdrawn consent while the token was waited for, which
+            // clears what needs it, and may have given it again: cancelled, and put
+            // together again from what still waits.
+            const waiting = new Set(this.read().map(({ report }) => report.reportId));
+            if (
+              (tracking && !this.trackingAllowed()) ||
+              !batch.every(({ reportId }) => waiting.has(reportId))
+            ) {
+              request.abort();
+            }
+            return { reports: batch };
+          },
           as: user,
           signal: request.signal,
         });
       } catch (error) {
         if (request.signal.aborted) {
+          continue;
+        }
+        // Too large: sent in halves, and one too large by itself goes, or it would hold
+        // back every report after it.
+        if (isApiError(error) && error.status === 413) {
+          if (batch.length > 1) {
+            most = Math.ceil(batch.length / 2);
+          } else {
+            this.log('error', 'An in-app report was dropped: too large to send', error);
+            await this.settle(batch, answered);
+            most = MAX_BATCH_SIZE;
+          }
           continue;
         }
         // A visitor's token refused can't be renewed: their reports can't go.
@@ -248,7 +273,7 @@ export class InAppReports {
         }
         this.log('debug', 'In-app reports not sent; trying again later', error);
         const kiroraWait = retryAfterOf(error);
-        const delay = this.backoff.failed(kiroraWait);
+        const delay = this.backoff.nextWait(kiroraWait);
         this.waitUntil = Date.now() + delay;
         this.kiroraWaitUntil = kiroraWait ? this.waitUntil : 0;
         this.retry = setTimeout(() => {
@@ -260,15 +285,22 @@ export class InAppReports {
         this.request = undefined;
       }
       // Recorded, or malformed: either way, never sent again.
-      batch.forEach(({ reportId }) => answered.add(reportId));
-      await this.change((waiting) =>
-        waiting.filter(({ report }) => !answered.has(report.reportId)),
-      );
+      await this.settle(batch, answered);
     }
   }
 
+  /** Notes `batch` in `answered` and forgets it: none of it is sent again. */
+  private async settle(batch: Report[], answered: Set<string>): Promise<void> {
+    batch.forEach(({ reportId }) => answered.add(reportId));
+    await this.change((waiting) =>
+      waiting.filter(({ report }) => !answered.has(report.reportId)),
+    );
+  }
+
   /** Changes the stored reports in turn with other tabs, so none overwrites another's. */
-  private async change(update: (waiting: Waiting[]) => Waiting[]): Promise<void> {
+  private async change(
+    update: (waiting: WaitingReport[]) => WaitingReport[],
+  ): Promise<void> {
     try {
       await this.writer.exclusively(() => this.write(update(this.read())));
     } catch (error) {
@@ -280,12 +312,12 @@ export class InAppReports {
    * The stored reports, skipping any unreadable or too old one rather than losing them
    * all.
    */
-  private read(): Waiting[] {
+  private read(): WaitingReport[] {
     const waiting = readJson(this.storage, this.key);
     const oldest = Date.now() - MAX_AGE_MS;
     return Array.isArray(waiting)
-      ? (waiting as Partial<Waiting>[]).filter(
-          (entry): entry is Waiting =>
+      ? (waiting as Partial<WaitingReport>[]).filter(
+          (entry): entry is WaitingReport =>
             typeof entry?.owner === 'string' &&
             typeof entry.report?.reportId === 'string' &&
             Date.parse(entry.report.occurredAt) > oldest,
@@ -293,7 +325,7 @@ export class InAppReports {
       : [];
   }
 
-  private write(waiting: Waiting[]): void {
+  private write(waiting: WaitingReport[]): void {
     this.writer.wrote();
     if (waiting.length === 0) {
       this.storage.removeItem(this.key);

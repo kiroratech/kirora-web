@@ -59,7 +59,7 @@ export function focusGuard(root: HTMLElement, last: boolean): HTMLElement {
 }
 
 /** Focuses `element` without moving the page. */
-export function focusStill(element: HTMLElement): void {
+export function focusWithoutScrolling(element: HTMLElement): void {
   const { scrollX, scrollY } = window;
   element.focus({ preventScroll: true });
   // Safari 14 moves it all the same.

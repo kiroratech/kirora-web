@@ -1,11 +1,16 @@
 import type { SignedInUser } from '../identity/identity.js';
 import { STORAGE_KEYS } from '../storage/keys.js';
 import { Backoff, MAX_RETRY_MS, RETRY_MS } from '../utils/backoff.js';
-import { sessionStore } from './cleanup.js';
+import { tabStorage } from './cleanup.js';
 import type * as InAppModule from './in-app.js';
 import type { InAppDependencies } from './dependencies.js';
 import type { InApp } from './in-app.js';
-import { dropWanted, settleWanted, wanted, type Wanted } from './wanted.js';
+import {
+  dropWaiting,
+  showWaiting,
+  waitForMessage,
+  type WantedMessage,
+} from './wanted.js';
 
 /** The page address parameter naming a campaign to show on demand (correction 16). */
 const LINK_PARAMETER = 'kirora_message';
@@ -52,13 +57,13 @@ export class LazyInApp {
   /** `inboxTheme` or the latest `setInboxTheme()`, kept until the code arrives. */
   private inboxTheme: unknown;
   private destroyed = false;
-  /** `openInbox()` called for the user signing in, kept until the code arrives. */
-  private inboxOpen = false;
+  /** Until when `openInbox()`, called before the code arrived, still opens it (epoch ms). */
+  private openInboxUntil = 0;
   private failures = 0;
   private readonly backoff = new Backoff(RETRY_MS, MAX_RETRY_MS);
   private retry: ReturnType<typeof setTimeout> | undefined;
   /** Campaigns to show on demand, asked for before the code arrived. */
-  private wanted: Wanted[] = [];
+  private wanted: WantedMessage[] = [];
 
   constructor(
     private readonly deps: InAppDependencies,
@@ -82,7 +87,7 @@ export class LazyInApp {
           .join('&');
         history.replaceState(history.state, '', url.href);
         if (campaignId) {
-          wanted(this.wanted, campaignId).catch((error: unknown) =>
+          waitForMessage(this.wanted, campaignId).catch((error: unknown) =>
             deps.log('error', 'The linked in-app message could not be shown', error),
           );
         }
@@ -104,7 +109,7 @@ export class LazyInApp {
     if (this.paused) {
       return Promise.resolve();
     }
-    return wanted(this.wanted, campaignId, subject);
+    return waitForMessage(this.wanted, campaignId, subject);
   }
 
   /** The signed-in user's inbox, once the code has arrived. */
@@ -112,9 +117,15 @@ export class LazyInApp {
     return this.inApp?.inbox;
   }
 
-  /** Opens or closes Kirora's inbox panel, once the code arrives if it hasn't. */
-  showInbox(open: boolean): void {
-    this.inboxOpen = open && !this.inApp && !!this.user;
+  /**
+   * Opens or closes Kirora's inbox panel, once the code arrives if it hasn't. Opens nothing
+   * after `until` (epoch ms): the customer has moved on.
+   */
+  showInbox(open: boolean, until = Infinity): void {
+    if (open && Date.now() >= until) {
+      return;
+    }
+    this.openInboxUntil = open && !this.inApp && this.user ? until : 0;
     this.inApp?.showInbox(open);
   }
 
@@ -152,7 +163,7 @@ export class LazyInApp {
       this.disabledThisSession() ||
       this.user ||
       // Not on the workspace's plan, as an earlier page heard: the code isn't needed.
-      sessionStore()?.getItem(STORAGE_KEYS.visitorsUnavailable(this.deps.api.namespace))
+      tabStorage()?.getItem(STORAGE_KEYS.visitorsUnavailable(this.deps.api.namespace))
     ) {
       return;
     }
@@ -173,7 +184,7 @@ export class LazyInApp {
   signOut(subject: string): void {
     if (this.user?.subject === subject) {
       this.user = undefined;
-      this.inboxOpen = false;
+      this.openInboxUntil = 0;
       if (!this.inApp) {
         // Who they were before signing in goes with them: the next visitor isn't them.
         this.deps.siteStorage.removeItem(
@@ -197,7 +208,7 @@ export class LazyInApp {
 
   destroy(): void {
     this.destroyed = true;
-    dropWanted(this.wanted);
+    dropWaiting(this.wanted);
     clearTimeout(this.retry);
     this.inApp?.destroy();
   }
@@ -233,7 +244,7 @@ export class LazyInApp {
 
   private disabledThisSession(): boolean {
     const key = STORAGE_KEYS.inAppDisabled(this.deps.api.namespace);
-    return Boolean(sessionStore()?.getItem(key));
+    return Boolean(tabStorage()?.getItem(key));
   }
 
   private load(): void {
@@ -251,10 +262,10 @@ export class LazyInApp {
         this.inApp = inApp;
         inApp.setPaused(this.paused);
         inApp.setInboxTheme(this.inboxTheme);
-        settleWanted(this.wanted, inApp);
+        showWaiting(this.wanted, inApp);
         if (this.user) {
           inApp.start(this.user);
-          if (this.inboxOpen) {
+          if (Date.now() < this.openInboxUntil) {
             inApp.showInbox(true);
           }
         } else if (this.visitorWanted) {
@@ -268,7 +279,7 @@ export class LazyInApp {
           'In-app messages could not be loaded; trying again later',
           error,
         );
-        this.retry = setTimeout(() => this.load(), this.backoff.failed());
+        this.retry = setTimeout(() => this.load(), this.backoff.nextWait());
       })
       .finally(() => {
         this.loading = false;

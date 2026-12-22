@@ -1,29 +1,33 @@
 // Draws a delivery in its display mode (Message Format clause 5) in a closed shadow root, so the
 // page's styles and the message's can't reach each other (clause 14.8).
 
-import { drawComponents, type ComponentHandlers, type Drawing } from './components.js';
 import {
-  calm,
-  CALM_MS,
+  drawComponents,
+  type ComponentHandlers,
+  type DrawnComponents,
+} from './components.js';
+import {
+  prefersReducedMotion,
+  REDUCED_MOTION_MS,
   color,
   colorVariables,
   contrast,
-  COVER,
+  COVER_STYLE,
   CROSS,
   effectStyle,
   ENTER_EASING,
   fill,
   font,
   h,
-  HIDDEN,
+  VISUALLY_HIDDEN,
   isNarrow,
   px,
   SHADOWS,
   svg,
-  tint,
+  tintOnInteraction,
   TRANSITION_MS,
 } from './dom.js';
-import { FOCUSABLE, focusGuard, focusStill, trapTab } from './focus.js';
+import { FOCUSABLE, focusGuard, focusWithoutScrolling, trapTab } from './focus.js';
 import { lockScroll } from './scroll-lock.js';
 import { isPageHidden } from '../utils/page-hidden.js';
 import { anchorOf, type Component, type Delivery, type Gradient } from './delivery.js';
@@ -42,11 +46,11 @@ export type RenderHandlers = ComponentHandlers & {
 };
 
 /** A message on screen. */
-type Drawn = {
+type DrawnMessage = {
   /** Draws another of its steps; `back` when returning to an earlier one (clause 12.1). */
   showStep(stepId: string, back: boolean): void;
   /** Shows what blocks the current step, and moves focus to the first (clause 10.2). */
-  showProblems(problems: { questionId: string; message: string }[]): void;
+  showProblems(problems: { key: string; message: string }[]): void;
   /** Takes it away, with its closing transition, and gives focus back. */
   remove(): void;
 };
@@ -72,7 +76,7 @@ export function drawMessage(
   delivery: Delivery,
   handlers: RenderHandlers,
   firstStep = delivery.steps[0]!.id,
-): Drawn {
+): DrawnMessage {
   const { theme, display } = delivery;
   const { mode } = display;
   const banner = mode === 'banner';
@@ -115,7 +119,7 @@ export function drawMessage(
       : {
           all: 'initial',
           position: 'fixed',
-          ...COVER,
+          ...COVER_STYLE,
           'z-index': '2147483647',
           // A banner or tooltip leaves the rest of the page to be used.
           'pointer-events': interrupting ? undefined : 'none',
@@ -130,7 +134,7 @@ export function drawMessage(
         ? {}
         : {
             position: 'fixed',
-            ...COVER,
+            ...COVER_STYLE,
             display: 'flex',
             'justify-content': horizontal,
             'align-items': vertical,
@@ -169,9 +173,9 @@ export function drawMessage(
 
   // Where the customer asks for less motion, slide and scale become a quick fade, and
   // steps change with none (clause 12.2).
-  const less = calm();
+  const reducedMotion = prefersReducedMotion();
   const appear: KeyframeAnimationOptions = {
-    duration: less ? CALM_MS : TRANSITION_MS,
+    duration: reducedMotion ? REDUCED_MOTION_MS : TRANSITION_MS,
     easing: ENTER_EASING,
   };
   const disappear: KeyframeAnimationOptions = {
@@ -242,13 +246,22 @@ export function drawMessage(
   lift();
 
   // Inside the message's edge: 4 from a modal's, banner's or inline card's corner, 8 from
-  // a screen-filling message's.
+  // a screen-filling message's. A modal's or fullscreen one's is over the content, with no
+  // row of its own (correction 24).
+  const inset = filling ? 8 : 4;
+  const over = interrupting && closable;
   const bar = h('div', {
     display: closable ? 'flex' : 'none',
     'flex-direction': sideClose ? 'column' : 'row',
     'justify-content': sideClose ? 'flex-start' : 'flex-end',
     'flex-shrink': '0',
-    padding: filling ? '8px 8px 0' : sideClose ? '4px' : '4px 4px 0',
+    padding: sideClose ? '4px' : `${inset}px ${inset}px 0`,
+    ...(over && {
+      position: 'absolute',
+      top: '0',
+      [delivery.direction === 'rtl' ? 'left' : 'right']: '0',
+      'z-index': '1',
+    }),
   });
   // A 44 square to tap, tinted under the pointer (clause 5.7). Its name is English
   // while the SDK has no words of the message's language, and says so.
@@ -271,7 +284,23 @@ export function drawMessage(
   );
   const cross = svg(CROSS);
   close.append(cross);
-  tint(close, 'grey', '');
+  // Behind the cross, so it stands out from a picture or words scrolled under it.
+  const disc = h('span', {
+    position: 'absolute',
+    top: `${inset + 6}px`,
+    [delivery.direction === 'rtl' ? 'left' : 'right']: `${inset + 6}px`,
+    width: '32px',
+    height: '32px',
+    'border-radius': '50%',
+    opacity: '.85',
+    'z-index': '-1',
+  });
+  if (over) {
+    bar.append(disc);
+    // A message of one short line is still tall enough for it.
+    modal.style.minHeight = `${44 + 2 * inset}px`;
+  }
+  tintOnInteraction(close, 'grey', '');
   close.addEventListener('click', () => handlers.close(false));
   bar.append(close);
 
@@ -347,7 +376,7 @@ export function drawMessage(
     const focused = shadow.activeElement as HTMLElement | null;
     footer.append(...pinnable);
     if (focused && footer.contains(focused)) {
-      focusStill(focused);
+      focusWithoutScrolling(focused);
     }
     pinnable = [];
   }
@@ -356,7 +385,7 @@ export function drawMessage(
     typeof ResizeObserver === 'function' ? new ResizeObserver(showScrollFade) : undefined;
   resized?.observe(content);
   /** The current step as drawn. */
-  let current: Drawing | undefined;
+  let current: DrawnComponents | undefined;
   /** The fill of the current step's root, behind the close control. */
   let stepFill: string | undefined;
   drawStep(delivery.steps.find(({ id }) => id === firstStep) ?? delivery.steps[0]!);
@@ -452,7 +481,7 @@ export function drawMessage(
   // A tour's spotlight: the page dimmed round a rounded cut-out over the element, which
   // moves with it from step to step (correction 17).
   const { spotlight } = display;
-  const lit =
+  const spotlightBox =
     tooltip && spotlight
       ? h('div', {
           position: 'fixed',
@@ -461,19 +490,19 @@ export function drawMessage(
           'pointer-events': 'none',
         })
       : undefined;
-  if (lit) {
+  if (spotlightBox) {
     // Beside the shadowed holder, not in it: no shadow inside the cut-out.
-    shadow.prepend(lit);
+    shadow.prepend(spotlightBox);
   }
-  let gliding: ReturnType<typeof setTimeout> | undefined;
+  let glideTimer: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
   /** Swiped away: it has already left, so it closes without its closing motion. */
   let swiped = false;
   // With reduced motion, a fade at most.
-  const gentle = (asked: string) =>
-    less && (asked === 'slide' || asked === 'scale') ? 'fade' : asked;
-  const enter = gentle(delivery.animation.enter);
-  const exit = gentle(delivery.animation.exit);
+  const calmer = (asked: string) =>
+    reducedMotion && (asked === 'slide' || asked === 'scale') ? 'fade' : asked;
+  const enter = calmer(delivery.animation.enter);
+  const exit = calmer(delivery.animation.exit);
   // From the edge it sits on, and back to it: a top banner or modal above, the others
   // below. A tooltip only fades or scales.
   const motion = (kind: string) =>
@@ -510,7 +539,7 @@ export function drawMessage(
     hidden.forEach((element) => element.setAttribute('aria-hidden', 'true'));
     unlockScroll = interrupting ? lockScroll() : undefined;
     if (banner) {
-      const announcement = h('div', HIDDEN, {
+      const announcement = h('div', VISUALLY_HIDDEN, {
         'aria-live': 'polite',
         lang: delivery.language,
         dir: delivery.direction,
@@ -563,7 +592,7 @@ export function drawMessage(
     if (inline) {
       start.focus();
     } else {
-      focusStill(start);
+      focusWithoutScrolling(start);
     }
     content.scrollTop = 0;
   }
@@ -577,7 +606,7 @@ export function drawMessage(
       // A tour's step moves beside its own element (correction 17).
       const element = tooltip ? anchorOf(delivery, stepId) : undefined;
       // The step leaving stays in view while the new one comes in.
-      const leaving = less || !content.animate ? undefined : leavingStep();
+      const leaving = reducedMotion || !content.animate ? undefined : leavingStep();
       drawStep(step);
       // Followed again even beside the same element: the step may take another side.
       if (element) {
@@ -596,7 +625,7 @@ export function drawMessage(
       focusStart();
       showScrollFade();
       // Without motion where the customer asks for less (clause 12.2).
-      const kind = less ? 'none' : delivery.animation.step;
+      const kind = reducedMotion ? 'none' : delivery.animation.step;
       if (!leaving || kind === 'none') {
         leaving?.remove();
         return;
@@ -620,12 +649,10 @@ export function drawMessage(
       setTimeout(() => leaving.remove(), TRANSITION_MS);
     },
     showProblems(problems) {
-      for (const [questionId, field] of current!.fields) {
-        field.showProblem(
-          problems.find((problem) => problem.questionId === questionId)?.message,
-        );
+      for (const [key, field] of current!.fields) {
+        field.showProblem(problems.find((problem) => problem.key === key)?.message);
       }
-      current!.fields.get(problems[0]!.questionId)?.focus();
+      current!.fields.get(problems[0]!.key)?.focus();
     },
     remove() {
       gone = true;
@@ -640,7 +667,7 @@ export function drawMessage(
       // inside; otherwise it stays wherever the customer is now.
       if (interrupting || document.activeElement === host) {
         if (previousFocus) {
-          focusStill(previousFocus);
+          focusWithoutScrolling(previousFocus);
         }
       }
       // Closes with its exit, then goes: at once without one, or on a hidden page, where
@@ -667,12 +694,12 @@ export function drawMessage(
    * would trail behind.
    */
   function glide(): void {
-    if (!lit || less) {
+    if (!spotlightBox || reducedMotion) {
       return;
     }
-    lit.style.transition = `all ${TRANSITION_MS}ms ${STEP.easing}`;
-    clearTimeout(gliding);
-    gliding = setTimeout(() => (lit.style.transition = ''), TRANSITION_MS);
+    spotlightBox.style.transition = `all ${TRANSITION_MS}ms ${STEP.easing}`;
+    clearTimeout(glideTimer);
+    glideTimer = setTimeout(() => (spotlightBox.style.transition = ''), TRANSITION_MS);
   }
 
   /**
@@ -740,13 +767,13 @@ export function drawMessage(
       const visibility = offScreen ? 'hidden' : '';
       modal.style.visibility = visibility;
       arrow.style.visibility = visibility;
-      if (lit) {
+      if (spotlightBox) {
         const pad = spotlight!.padding;
-        lit.style.visibility = visibility;
-        lit.style.left = `${rect.left - pad}px`;
-        lit.style.top = `${rect.top - pad}px`;
-        lit.style.width = `${rect.width + 2 * pad}px`;
-        lit.style.height = `${rect.height + 2 * pad}px`;
+        spotlightBox.style.visibility = visibility;
+        spotlightBox.style.left = `${rect.left - pad}px`;
+        spotlightBox.style.top = `${rect.top - pad}px`;
+        spotlightBox.style.width = `${rect.width + 2 * pad}px`;
+        spotlightBox.style.height = `${rect.height + 2 * pad}px`;
       }
       if (offScreen) {
         return;
@@ -868,6 +895,7 @@ export function drawMessage(
       ? ''
       : (px(box.borderRadius ?? (inline ? undefined : theme.borderRadius)) ?? '');
     stepFill = box.backgroundColor;
+    disc.style.background = under;
     paintClose();
     // Into the colour under any gradient, which is near enough at the foot.
     scrollFade.style.background = `linear-gradient(to bottom, transparent, ${
@@ -890,9 +918,13 @@ export function drawMessage(
     );
     // Never squeezed shorter than it is: a tall one scrolls.
     drawn.element.style.flexShrink = '0';
-    const progress = progressOf(delivery.steps.indexOf(step));
+    const progress = drawProgress(delivery.steps.indexOf(step));
     if (progress && root.type === 'column') {
       drawn.element.prepend(progress);
+    }
+    // Progress above a root that isn't a column has margins of its own.
+    if (over && (!progress || root.type === 'column')) {
+      keepClear(root, drawn.element, progress);
     }
     pinnable =
       root.type === 'column' ? trailingButtons(root.children, drawn.element) : [];
@@ -932,10 +964,132 @@ export function drawMessage(
   }
 
   /**
+   * Keeps the step's first words beside the close control, and what follows them below it
+   * (correction 24). A picture isn't moved: the control sits on it. `beside` and `above`
+   * are what's left to keep clear, inside the containers around `component`; `gap` is
+   * between it and what follows.
+   */
+  function keepClear(
+    component: Component,
+    element: HTMLElement,
+    progress?: HTMLElement,
+    beside = inset + 44,
+    above = inset + 44,
+    gap = 0,
+    centred = false,
+  ): void {
+    const { type } = component;
+    // A card that can be tapped keeps clear whole. The root, not placed yet, can't.
+    const tapped = type === 'column' && !!component.actions && !!element.parentElement;
+    if ((type === 'column' || type === 'stack') && !tapped) {
+      const { padding = 0, align } = component;
+      const [top, end] = (Array.isArray(padding) ? padding : [padding, padding]) as [
+        number,
+        number,
+      ];
+      beside -= end;
+      above -= top;
+      const [first, ...rest] = component.children;
+      if (type === 'stack') {
+        // Its first, usually a picture, fills it from the top; the rest are over that one,
+        // near the control only when aligned to the top.
+        component.children.forEach((child, index) => {
+          const childElement = element.children[index] as HTMLElement;
+          if (index && !/^top/.test(align ?? 'topStart')) {
+            return;
+          }
+          const centred = index > 0 && align === 'top';
+          if (index && isBadge(child)) {
+            // Moved aside whole: room made inside it would stretch its background.
+            reserveSpace(childElement, beside, 0, centred);
+          } else {
+            keepClear(child, childElement, undefined, beside, above, 0, centred);
+          }
+        });
+      } else if (progress) {
+        // 16 is its margin below.
+        reserveSpace(progress, beside, above - 16, progress.style.textAlign === 'center');
+      } else if (first) {
+        keepClear(
+          first,
+          element.firstElementChild as HTMLElement,
+          undefined,
+          beside,
+          above,
+          rest.length > 0 ? (component.gap ?? 0) : gap,
+          align === 'center',
+        );
+      }
+    } else if ('questionId' in component && type !== 'checkbox' && component.showLabel) {
+      // Its label alone makes room; 6 is the label's margin below.
+      reserveSpace(element.firstElementChild as HTMLElement, beside, above - 6, false);
+    } else if (type === 'tabs' || ('questionId' in component && type !== 'checkbox')) {
+      // Not a margin, which a fullscreen message's last block takes for its own.
+      element.style.paddingTop = `${Math.max(0, above)}px`;
+    } else if (type === 'image' || type === 'video') {
+      // Room below one shorter than the control, whatever width it's drawn at.
+      const { displayWidth, width, height } = component;
+      const wide = displayWidth === 'fit' ? width : displayWidth;
+      const across = typeof wide === 'number' ? `min(100%, ${wide}px)` : '100%';
+      const tall =
+        type === 'image' && component.displayHeight
+          ? `${component.displayHeight}px`
+          : `${across} * ${height / width}`;
+      // Firefox 74 has no max(): there, as if the picture were at most 280 wide.
+      const about =
+        (type === 'image' && component.displayHeight) ||
+        (Math.min(typeof wide === 'number' ? wide : 280, 280) * height) / width;
+      element.style.marginBottom = `${Math.max(0, above - gap - about)}px`;
+      element.style.marginBottom = `max(0px, ${above - gap}px - ${tall})`;
+    } else if (type === 'html') {
+      element.style.minHeight = `${Math.max(0, above - gap)}px`;
+    } else {
+      reserveSpace(
+        element,
+        beside,
+        above - gap,
+        centred ||
+          ((type === 'text' || type === 'countdown') && component.align === 'center'),
+        // Drawn no taller than they ask.
+        type === 'divider'
+          ? (component.thickness ?? 1)
+          : type === 'progress'
+            ? component.height
+            : undefined,
+      );
+    }
+  }
+
+  /**
+   * Ends `element` `beside` early, on both sides if centred, and makes it at least `above`
+   * tall, or with room below it to match where its height is `fixed`.
+   */
+  function reserveSpace(
+    { style }: HTMLElement,
+    beside: number,
+    above: number,
+    centred: boolean,
+    fixed?: number,
+  ): void {
+    if (beside > 0) {
+      style.marginInlineEnd = `${beside}px`;
+      if (centred) {
+        style.marginInlineStart = `${beside}px`;
+      }
+      style.maxWidth = `calc(100% - ${centred ? 2 * beside : beside}px)`;
+    }
+    if (fixed !== undefined) {
+      style.marginBottom = `${Math.max(0, above - fixed)}px`;
+    } else if (above > 0) {
+      style.minHeight = `${Math.max(above, parseFloat(style.minHeight) || 0)}px`;
+    }
+  }
+
+  /**
    * Where the customer is in a message of several steps, above the step's content: dots,
    * or "Step 2 of 3", which is "2 / 3" in another language than English.
    */
-  function progressOf(index: number): HTMLElement | undefined {
+  function drawProgress(index: number): HTMLElement | undefined {
     const { length } = delivery.steps;
     if (delivery.progress === 'none' || length < 2) {
       return undefined;
@@ -1086,7 +1240,7 @@ export function drawMessage(
       setTimeout(() => (swallow = false));
       if (Math.abs(x) > size.width / 3 || Math.abs(y) > size.height / 2 || speed > 0.5) {
         // Away from where it went, then closed without the usual closing motion.
-        modal.style.transition = `transform ${CALM_MS}ms ${CLOSE_EASING}, opacity ${CALM_MS}ms`;
+        modal.style.transition = `transform ${REDUCED_MOTION_MS}ms ${CLOSE_EASING}, opacity ${REDUCED_MOTION_MS}ms`;
         const out = (value: number, size: number) =>
           value === 0 ? 0 : Math.sign(value) * size;
         modal.style.transform = `translate(${out(x, innerWidth)}px,${out(y, size.height + 24)}px)`;
@@ -1098,7 +1252,7 @@ export function drawMessage(
       }
     };
     const springBack = () => {
-      modal.style.transition = `transform ${CALM_MS}ms ${STEP.easing}, opacity ${CALM_MS}ms`;
+      modal.style.transition = `transform ${REDUCED_MOTION_MS}ms ${STEP.easing}, opacity ${REDUCED_MOTION_MS}ms`;
       modal.style.transform = '';
       modal.style.opacity = '';
     };
@@ -1133,6 +1287,17 @@ type Box = {
   borderColor?: string;
   borderRadius?: number;
 };
+
+/** Over a stack's first child: a row or column with an edge that shows, such as "New". */
+const isBadge = (component: Component): boolean =>
+  (component.type === 'row' || component.type === 'column') &&
+  component.width !== 'fill' &&
+  Boolean(
+    component.backgroundColor ??
+    component.backgroundGradient ??
+    component.borderColor ??
+    component.borderWidth,
+  );
 
 /** How a message enters: slide from the bottom, or the top, or scale up (clause 12.1). */
 function enterFrames(kind: string, fromTop: boolean): Keyframe[] | undefined {

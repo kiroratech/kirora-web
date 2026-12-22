@@ -25,3 +25,22 @@ export function mayOpen(url: string, linkSchemes: readonly string[]): boolean {
     (scheme === 'https' || linkSchemes.some((listed) => listed.toLowerCase() === scheme))
   );
 }
+
+/**
+ * `url` with `parameters` added after its own query and before its fragment, encoded as
+ * UTF-8, a space as `%20` (correction 25). The host and path never change.
+ */
+export function withParameters(url: string, parameters: [string, string][]): string {
+  if (!parameters.length) {
+    return url;
+  }
+  const at = url.indexOf('#');
+  const link = at < 0 ? url : url.slice(0, at);
+  const added = parameters.map(([name, value]) => {
+    // Half an emoji can't be encoded.
+    const whole = value.replace(/[\uD800-\uDFFF]/gu, '\uFFFD');
+    return `${name}=${encodeURIComponent(whole)}`;
+  });
+  const joint = !link.includes('?') ? '?' : /[?&]$/.test(link) ? '' : '&';
+  return link + joint + added.join('&') + url.slice(link.length);
+}

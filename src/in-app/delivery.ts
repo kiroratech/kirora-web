@@ -18,10 +18,16 @@ type Theme = {
 };
 
 export type Action =
-  | { type: 'openUrl'; url: string }
+  /** `answerParameters`: answers added to the link, by parameter name (correction 25). */
+  | {
+      type: 'openUrl';
+      url: string;
+      answerParameters?: { name: string; questionId: string }[];
+    }
   | { type: 'dismiss' }
   | { type: 'track'; name: string; properties?: Record<string, unknown> }
-  | { type: 'performAction'; action: string; value?: string }
+  /** `valueQuestionId`: the question whose answer is the value, when it has one. */
+  | { type: 'performAction'; action: string; value?: string; valueQuestionId?: string }
   | { type: 'goToStep'; stepId: string; branches?: { when: Condition; stepId: string }[] }
   | { type: 'back' }
   | { type: 'submit' }
@@ -104,8 +110,10 @@ export type Question = Extract<
   { type: 'choicePicker' | 'textField' | 'checkbox' }
 >;
 
-type Asked = {
+type QuestionBase = {
   questionId: string;
+  /** What its entry is kept under: its own, even when tabs share a `questionId`. */
+  key: string;
   /** The accessible name; drawn beside a checkbox, and above others with `showLabel`. */
   label: string;
   /** Draws `label` above the control, marked when required. */
@@ -213,7 +221,7 @@ export type Component = { id?: string } & (
       padding?: number | number[];
     } & TextStyle &
       Effects)
-  | (Asked & {
+  | (QuestionBase & {
       type: 'choicePicker';
       /**
        * `text`: choosing it asks for words too, answered under their own id. `detail`:
@@ -234,7 +242,7 @@ export type Component = { id?: string } & (
       /** A single choice that answers the step at once, as its `submit` would. */
       submitOnChoose: boolean;
     })
-  | (Asked & {
+  | (QuestionBase & {
       type: 'textField';
       inputType: 'text' | 'email' | 'phone' | 'number';
       placeholder?: string;
@@ -256,7 +264,7 @@ export type Component = { id?: string } & (
       /** Where the list starts: one of `countries`. */
       defaultCountry?: string;
     })
-  | (Asked & {
+  | (QuestionBase & {
       type: 'checkbox';
       /** Its words with links, drawn in place of `label`, which stays the plain words. */
       spans?: Span[];
@@ -366,6 +374,8 @@ export type Step = {
   next?: string;
   target?: { elementId: string; position?: 'auto' | 'top' | 'bottom' | 'start' | 'end' };
   pageRules?: { include: PageRule[] };
+  /** Closes the message this long (ms) after the step shows, in place of the display's. */
+  autoDismiss?: number;
 };
 
 /** `regex`: `value` is a JavaScript pattern; otherwise `*` stands for any text. */
@@ -385,7 +395,7 @@ type PropertyRule = {
 };
 
 /** What receiving a delivery comes to (clause 14.2). */
-export type Checked =
+export type DeliveryCheck =
   | { kind: 'ok'; delivery: Delivery }
   | { kind: 'invalid' }
   | { kind: 'unsupported'; feature: string };
@@ -397,23 +407,27 @@ const MAX_COMPONENTS = 100;
 const MAX_DEPTH = 8;
 const MAX_IMAGES = 10;
 
-export const ID = /^[A-Za-z0-9_-]{1,64}$/;
-const COLOR = /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/;
+export const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+/** How long a message or a step may wait before it closes by itself (5.2). */
+const MIN_AUTO_DISMISS_MS = 3_000;
+const MAX_AUTO_DISMISS_MS = 10 * 60_000;
+
+const COLOR_PATTERN = /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/;
 // A lowercase letter, then letters or digits, as in buttonText (clause 2.3).
-const NAME = /^[a-z][A-Za-z0-9]{0,31}$/;
+const NAME_PATTERN = /^[a-z][A-Za-z0-9]{0,31}$/;
 
 /** Thrown inside the check: the delivery is invalid, or uses `feature`. */
-class Rejected extends Error {
+class RejectedDelivery extends Error {
   constructor(readonly feature?: string) {
     super(feature);
   }
 }
 
 const invalid = (): never => {
-  throw new Rejected();
+  throw new RejectedDelivery();
 };
 const unsupported = (feature: string): never => {
-  throw new Rejected(feature);
+  throw new RejectedDelivery(feature);
 };
 
 type Json = Record<string, unknown>;
@@ -441,13 +455,13 @@ function optionalInteger(value: unknown, min: number, max: number): number | und
   return value === undefined ? undefined : integer(value, min, max);
 }
 function id(value: unknown): string {
-  return typeof value === 'string' && ID.test(value) ? value : invalid();
+  return typeof value === 'string' && ID_PATTERN.test(value) ? value : invalid();
 }
 function colorName(value: unknown): string | undefined {
   if (value === undefined) {
     return undefined;
   }
-  return typeof value === 'string' && NAME.test(value) ? value : invalid();
+  return typeof value === 'string' && NAME_PATTERN.test(value) ? value : invalid();
 }
 /** Up to 20 keys, each word at most 1,000 characters (clause 4.7). */
 function extrasOf(value: unknown): Record<string, string> | undefined {
@@ -478,7 +492,7 @@ function overlay(color: unknown, opacity: unknown): string | undefined {
     return undefined;
   }
   const hex = color === undefined ? '#000000' : string(color);
-  if (!COLOR.test(hex)) {
+  if (!COLOR_PATTERN.test(hex)) {
     invalid();
   }
   const alpha =
@@ -492,7 +506,7 @@ function overlay(color: unknown, opacity: unknown): string | undefined {
 }
 /** A theme colour's name, or an exact `#RRGGBB` (clause 8.1). */
 function colorValue(value: unknown): string | undefined {
-  if (typeof value === 'string' && COLOR.test(value)) {
+  if (typeof value === 'string' && COLOR_PATTERN.test(value)) {
     return value;
   }
   return colorName(value);
@@ -593,20 +607,20 @@ function https(value: unknown): string {
  * A component's type, or one of its actions or conditions, this SDK doesn't know: its
  * fallback is used instead.
  */
-class Unknown extends Error {
+class UnknownFeature extends Error {
   constructor(readonly feature: string) {
     super(feature);
   }
 }
 
-const unknown = (feature: string): never => {
-  throw new Unknown(feature);
+const unknownFeature = (feature: string): never => {
+  throw new UnknownFeature(feature);
 };
 
 /** `url` is an https address: the only kind a message may load or open. */
 const isHttps = (url: string): boolean => /^https:\/\//i.test(url);
 
-const AT_ZERO = ['hide', 'dismiss'] as const;
+const COUNTDOWN_END_ACTIONS = ['hide', 'dismiss'] as const;
 const BANNER_POSITIONS = [
   'top',
   'bottom',
@@ -617,7 +631,7 @@ const BANNER_POSITIONS = [
 ] as const;
 
 /** What the site allows a delivery to use. */
-export type Allowed = {
+export type AllowedFeatures = {
   /** The `allowCustomHtml` option. */
   html: boolean;
   /** Push is set up, so a message may ask for its permission (clause 9.7). */
@@ -630,8 +644,8 @@ export type Allowed = {
  */
 export function checkDelivery(
   raw: unknown,
-  allowed: Allowed = { html: false, push: false },
-): Checked {
+  allowed: AllowedFeatures = { html: false, push: false },
+): DeliveryCheck {
   try {
     if (typeof raw === 'string') {
       if (utf8Length(raw) > MAX_BYTES) {
@@ -641,7 +655,7 @@ export function checkDelivery(
     }
     return { kind: 'ok', delivery: delivery(object(raw), allowed) };
   } catch (error) {
-    if (error instanceof Rejected) {
+    if (error instanceof RejectedDelivery) {
       return error.feature === undefined
         ? { kind: 'invalid' }
         : { kind: 'unsupported', feature: error.feature };
@@ -652,17 +666,25 @@ export function checkDelivery(
 }
 
 /** Components and images so far, within the limits; and whether custom HTML may run. */
-type Counts = {
+type ReadContext = {
   components: number;
   images: number;
-  allowed: Allowed;
+  allowed: AllowedFeatures;
   /** Steps that actions go to: each must be one of the delivery's (clause 19.3). */
   stepIds: string[];
-  /** Questions so far: each id is used once in a delivery. */
-  questionIds: Set<string>;
+  /** Where each question so far is asked. */
+  questions: Map<string, QuestionUse[]>;
+  /** The tabs the component being read is in, outermost first. */
+  tabs: { key: string; index: number }[];
+  /** Questions whose answer a link or the site's own action is given. */
+  passed: string[];
 };
 
-function delivery(json: Json, allowed: Allowed): Delivery {
+/** One place a question is asked: the tabs it's in, and its choices if it has any. */
+type QuestionUse = { tabs: ReadContext['tabs']; picker?: Picker };
+type Picker = { values: OptionValue[]; multiple: boolean };
+
+function delivery(json: Json, allowed: AllowedFeatures): Delivery {
   const format = string(json.format);
   const major = /^(\d+)\.\d+$/.exec(format)?.[1] ?? invalid();
   if (major !== FORMAT.split('.')[0]) {
@@ -704,23 +726,30 @@ function delivery(json: Json, allowed: Allowed): Delivery {
         ? choice(display.position, ['auto', 'top', 'bottom', 'start', 'end'], 'auto')
         : choice(display.position, ['top', 'center', 'bottom'], 'center');
 
-  const counts = newCounts(allowed);
+  const context = newCounts(allowed);
   const steps = array(json.steps, 1, MAX_STEPS).map((step): Step => {
-    const { id: stepId, root, next, target, pageRules: pages } = object(step);
-    const drawn = resolve(root, 1, counts);
-    // An answer on choosing stands for the step's submit: never beside another question.
-    const questions = questionsIn(drawn);
-    if (
-      questions.length > 1 &&
-      questions.some(
-        (question) => question.type === 'choicePicker' && question.submitOnChoose,
-      )
-    ) {
+    const {
+      id: stepId,
+      root,
+      next,
+      target,
+      pageRules: pages,
+      autoDismiss,
+    } = object(step);
+    const asked = context.questions.size;
+    const drawn = resolve(root, 1, context);
+    // Only a modal or a banner closes by itself, and never on a question (correction 25).
+    const closesAfter =
+      autoDismiss === undefined || (mode !== 'modal' && mode !== 'banner')
+        ? undefined
+        : duration(autoDismiss, MIN_AUTO_DISMISS_MS, MAX_AUTO_DISMISS_MS);
+    if (closesAfter && context.questions.size > asked) {
       invalid();
     }
+    checkSubmits(drawn);
     const to = next === undefined ? undefined : id(next);
     if (to) {
-      counts.stepIds.push(to);
+      context.stepIds.push(to);
     }
     const aim = target === undefined ? undefined : object(target);
     // Only a tooltip points at an element; and a step's pages only include.
@@ -750,12 +779,18 @@ function delivery(json: Json, allowed: Allowed): Delivery {
         pages === undefined
           ? undefined
           : { include: include?.length ? include : invalid() },
+      autoDismiss: closesAfter,
     };
   });
   const ids = steps.map(({ id }) => id);
   if (
     new Set(ids).size !== ids.length ||
-    counts.stepIds.some((stepId) => !ids.includes(stepId))
+    context.stepIds.some((stepId) => !ids.includes(stepId)) ||
+    // Only one chosen option is passed on: never what a customer typed. A question that
+    // isn't in the message just adds nothing (correction 25).
+    context.passed.some((questionId) =>
+      context.questions.get(questionId)?.some(({ picker }) => !picker || picker.multiple),
+    )
   ) {
     invalid();
   }
@@ -792,7 +827,7 @@ function delivery(json: Json, allowed: Allowed): Delivery {
       autoDismiss:
         display.autoDismiss === undefined || mode === 'fullscreen'
           ? undefined
-          : duration(display.autoDismiss, 3_000, 10 * 60_000),
+          : duration(display.autoDismiss, MIN_AUTO_DISMISS_MS, MAX_AUTO_DISMISS_MS),
       delay,
       scrollPercent,
       exitIntent,
@@ -816,7 +851,11 @@ function theme(json: Json): Theme {
   const colors: Record<string, ColorPair> = {};
   for (const [name, pair] of Object.entries(object(json.colors))) {
     const { light, dark } = object(pair);
-    if (!NAME.test(name) || !COLOR.test(string(light)) || !COLOR.test(string(dark))) {
+    if (
+      !NAME_PATTERN.test(name) ||
+      !COLOR_PATTERN.test(string(light)) ||
+      !COLOR_PATTERN.test(string(dark))
+    ) {
       invalid();
     }
     colors[name] = { light: light as string, dark: dark as string };
@@ -865,7 +904,7 @@ function pageRules(value: unknown): Delivery['pageRules'] {
               platform,
               value: pattern,
               regex: new RegExp(pattern),
-              triable: triable(pattern),
+              triable: patternGuard(pattern),
             };
           } catch {
             return invalid();
@@ -889,29 +928,29 @@ function pageRules(value: unknown): Delivery['pageRules'] {
  * A component, with every type this SDK can't draw replaced by its fallback, which may
  * have one of its own. Rejects the delivery if one has none (clause 13.3).
  */
-function resolve(value: unknown, depth: number, counts: Counts): Component {
+function resolve(value: unknown, depth: number, context: ReadContext): Component {
   const json = object(value);
   try {
-    return component(json, depth, counts);
+    return component(json, depth, context);
   } catch (error) {
-    if (!(error instanceof Unknown)) {
+    if (!(error instanceof UnknownFeature)) {
       throw error;
     }
     if (json.fallback === undefined) {
       return unsupported(error.feature);
     }
-    return resolve(json.fallback, depth, counts);
+    return resolve(json.fallback, depth, context);
   }
 }
 
-function component(json: Json, depth: number, counts: Counts): Component {
-  if (depth > MAX_DEPTH || ++counts.components > MAX_COMPONENTS) {
+function component(json: Json, depth: number, context: ReadContext): Component {
+  if (depth > MAX_DEPTH || ++context.components > MAX_COMPONENTS) {
     invalid();
   }
   const type = string(json.type);
   const componentId = json.id === undefined ? undefined : id(json.id);
   const children = (max: number, min = 0) =>
-    array(json.children, min, max).map((child) => resolve(child, depth + 1, counts));
+    array(json.children, min, max).map((child) => resolve(child, depth + 1, context));
   const box = {
     padding: padding(json.padding),
     // Only rows, columns and stacks take the whole box.
@@ -924,7 +963,7 @@ function component(json: Json, depth: number, counts: Counts): Component {
   };
   // Actions need an id on their component (clause 6.1).
   const withActions = (value: unknown = json.actions) => {
-    const list = actions(value, counts);
+    const list = actions(value, context);
     if (list && componentId === undefined) {
       invalid();
     }
@@ -1018,7 +1057,7 @@ function component(json: Json, depth: number, counts: Counts): Component {
       };
     }
     case 'image': {
-      if (++counts.images > MAX_IMAGES) {
+      if (++context.images > MAX_IMAGES) {
         invalid();
       }
       const alt = optionalString(json.alt, 250);
@@ -1089,21 +1128,23 @@ function component(json: Json, depth: number, counts: Counts): Component {
         height: optionalInteger(json.height, 4, 24) ?? 8,
       };
     }
-    case 'tabs':
+    case 'tabs': {
+      const key = `#tabs:${context.components}`;
       return {
         type,
         id: componentId,
-        key: `#tabs:${counts.components}`,
-        tabs: array(json.tabs, 2, 4).map((value) => {
+        key,
+        tabs: array(json.tabs, 2, 4).map((value, index) => {
           const tab = object(value);
-          return {
-            label: string(tab.label, 40, 1),
-            children: array(tab.children, 1, 30).map((child) =>
-              resolve(child, depth + 1, counts),
-            ),
-          };
+          context.tabs.push({ key, index });
+          const children = array(tab.children, 1, 30).map((child) =>
+            resolve(child, depth + 1, context),
+          );
+          context.tabs.pop();
+          return { label: string(tab.label, 40, 1), children };
         }),
       };
+    }
     case 'countdown': {
       const endsAt = Date.parse(string(json.endsAt, 40, 1));
       const labels = object(json.labels);
@@ -1131,8 +1172,8 @@ function component(json: Json, depth: number, counts: Counts): Component {
         atZero:
           json.atZero === undefined
             ? 'hide'
-            : (AT_ZERO.find((known) => known === json.atZero) ??
-              unknown(string(json.atZero))),
+            : (COUNTDOWN_END_ACTIONS.find((known) => known === json.atZero) ??
+              unknownFeature(string(json.atZero))),
         align: choice(json.align, ['start', 'center', 'end'] as const, 'start'),
         ...textStyle(json, 72),
       };
@@ -1208,10 +1249,7 @@ function component(json: Json, depth: number, counts: Counts): Component {
         invalid();
       }
       for (const questionId of others) {
-        if (counts.questionIds.has(questionId)) {
-          invalid();
-        }
-        counts.questionIds.add(questionId);
+        keyOf(questionId, context);
       }
       const values = options.map(({ value }) => value);
       const multiple = json.multiple === true;
@@ -1238,7 +1276,7 @@ function component(json: Json, depth: number, counts: Counts): Component {
       }
       return {
         type,
-        ...asked(json, counts),
+        ...questionBase(json, context, { values, multiple }),
         options,
         displayStyle,
         placeholder: optionalString(json.placeholder, 100),
@@ -1308,7 +1346,7 @@ function component(json: Json, depth: number, counts: Counts): Component {
       }
       return {
         type,
-        ...asked(json, counts),
+        ...questionBase(json, context),
         inputType,
         placeholder: optionalString(json.placeholder, 100),
         lines,
@@ -1329,12 +1367,12 @@ function component(json: Json, depth: number, counts: Counts): Component {
       if (spans?.some(({ actions }) => actions?.some(({ type }) => type !== 'openUrl'))) {
         invalid();
       }
-      return { type, id: componentId, ...asked(json, counts), spans };
+      return { type, id: componentId, ...questionBase(json, context), spans };
     }
     case 'html':
       // Only where the site allows custom HTML; elsewhere the message isn't shown at all,
       // fallback or not.
-      if (!counts.allowed.html) {
+      if (!context.allowed.html) {
         unsupported('html');
       }
       return {
@@ -1345,7 +1383,7 @@ function component(json: Json, depth: number, counts: Counts): Component {
         height: optionalInteger(json.height, 1, 2_000),
       };
     default:
-      throw new Unknown(type);
+      throw new UnknownFeature(type);
   }
 }
 
@@ -1424,8 +1462,16 @@ export function eventMatches(
 }
 
 /** Nothing counted yet, in a delivery that allows `allowed`. */
-function newCounts(allowed: Allowed): Counts {
-  return { components: 0, images: 0, allowed, stepIds: [], questionIds: new Set() };
+function newCounts(allowed: AllowedFeatures): ReadContext {
+  return {
+    components: 0,
+    images: 0,
+    allowed,
+    stepIds: [],
+    questions: new Map(),
+    tabs: [],
+    passed: [],
+  };
 }
 
 /**
@@ -1433,12 +1479,12 @@ function newCounts(allowed: Allowed): Counts {
  * ask for and valid in `delivery` (clause 17.4).
  */
 export function htmlAction(raw: unknown, delivery: Delivery): Action | undefined {
-  const counts = newCounts({ html: false, push: false });
+  const context = newCounts({ html: false, push: false });
   try {
-    const [action] = actions([raw], counts)!;
+    const [action] = actions([raw], context)!;
     const ids = delivery.steps.map(({ id }) => id);
     return ['openUrl', 'back', 'goToStep', 'track', 'dismiss'].includes(action!.type) &&
-      counts.stepIds.every((stepId) => ids.includes(stepId))
+      context.stepIds.every((stepId) => ids.includes(stepId))
       ? action
       : undefined;
   } catch {
@@ -1447,14 +1493,11 @@ export function htmlAction(raw: unknown, delivery: Delivery): Action | undefined
 }
 
 /** What every question has (clauses 6.8, 6.9 and 6.12). */
-function asked(json: Json, counts: Counts): Asked {
+function questionBase(json: Json, context: ReadContext, picker?: Picker): QuestionBase {
   const questionId = id(json.questionId);
-  if (counts.questionIds.has(questionId)) {
-    invalid();
-  }
-  counts.questionIds.add(questionId);
   return {
     questionId,
+    key: keyOf(questionId, context, picker),
     label: string(json.label, 300, 1),
     showLabel: json.showLabel === true,
     required: json.required === true,
@@ -1463,10 +1506,39 @@ function asked(json: Json, counts: Counts): Asked {
   };
 }
 
+/**
+ * Counts a use of `questionId`, and gives the key its entry is kept under. An id is used
+ * once, except by choices in different tabs of one block, each with values of its own:
+ * one question, answered by the tab showing (correction 25).
+ */
+function keyOf(questionId: string, context: ReadContext, picker?: Picker): string {
+  const uses = context.questions.get(questionId) ?? [];
+  const tabs = [...context.tabs];
+  for (const use of uses) {
+    // Where the two part ways: in two tabs of the same block.
+    const at = tabs.findIndex(
+      ({ key, index }, depth) =>
+        use.tabs[depth]?.key !== key || use.tabs[depth]?.index !== index,
+    );
+    if (
+      !picker ||
+      !use.picker ||
+      at < 0 ||
+      use.tabs[at]?.key !== tabs[at]!.key ||
+      use.picker.values.some((value) => picker.values.includes(value))
+    ) {
+      invalid();
+    }
+  }
+  context.questions.set(questionId, [...uses, { tabs, picker }]);
+  // No question's id has a `#`.
+  return uses.length ? `${questionId}#${uses.length}` : questionId;
+}
+
 type Tabs = Extract<Component, { type: 'tabs' }>;
 
 /** The tab showing, from what's kept for it: the first until the customer changes it. */
-export function tabShown(component: Tabs, kept: unknown): number {
+export function shownTabIndex(component: Tabs, kept: unknown): number {
   const index = Array.isArray(kept) ? Number(kept[0]) : 0;
   return index in component.tabs ? index : 0;
 }
@@ -1485,7 +1557,7 @@ export function questionsIn(
   }
   // Only the panel showing is asked (correction 20).
   if (component.type === 'tabs') {
-    const shown = tabShown(component, kept?.(component.key));
+    const shown = shownTabIndex(component, kept?.(component.key));
     return component.tabs[shown]!.children.flatMap(inside);
   }
   return component.type === 'choicePicker' ||
@@ -1493,6 +1565,38 @@ export function questionsIn(
     component.type === 'checkbox'
     ? [component]
     : [];
+}
+
+/**
+ * Refuses a choice with `submitOnChoose` that can show beside another question, whichever
+ * tabs show: it stands for the step's submit. Answers the most questions `component` can
+ * show together, and whether one of them submits.
+ */
+function checkSubmits(component: Component): { asks: number; submits: boolean } {
+  const groups =
+    component.type === 'tabs'
+      ? component.tabs.map(({ children }) => children)
+      : 'children' in component
+        ? [component.children]
+        : [];
+  if (!groups.length) {
+    return {
+      asks: 'questionId' in component ? 1 : 0,
+      submits: component.type === 'choicePicker' && component.submitOnChoose,
+    };
+  }
+  const shown = groups.map((children) => {
+    const parts = children.map(checkSubmits);
+    const asks = parts.reduce((sum, part) => sum + part.asks, 0);
+    if (parts.some((part) => part.submits && asks > part.asks)) {
+      invalid();
+    }
+    return { asks, submits: parts.some(({ submits }) => submits) };
+  });
+  return {
+    asks: Math.max(...shown.map(({ asks }) => asks)),
+    submits: shown.some(({ submits }) => submits),
+  };
 }
 
 /** A duration object (clause 2.3) in ms, within `min` and `max`. */
@@ -1519,12 +1623,12 @@ function condition(value: unknown, inGroup = false): Condition {
   }
   if (json.operator === undefined && json.questionId === undefined) {
     // Another way of grouping them, from a later minor version (clause 13.3).
-    unknown(Object.keys(json)[0] ?? invalid());
+    unknownFeature(Object.keys(json)[0] ?? invalid());
   }
   const operator = string(json.operator) as Operator;
   if (!['exists', 'equals', 'lte', 'gte', 'contains'].includes(operator)) {
     // An operator from a later minor version (clause 13.3).
-    unknown(operator);
+    unknownFeature(operator);
   }
   const compared = json.value;
   if (
@@ -1542,12 +1646,15 @@ function condition(value: unknown, inGroup = false): Condition {
 }
 
 /** Whether `condition` holds for `answers`; any comparison with no answer is false. */
-export function holds(condition: Condition, answers: Record<string, unknown>): boolean {
+export function conditionHolds(
+  condition: Condition,
+  answers: Record<string, unknown>,
+): boolean {
   if ('all' in condition) {
-    return condition.all.every((part) => holds(part, answers));
+    return condition.all.every((part) => conditionHolds(part, answers));
   }
   if ('any' in condition) {
-    return condition.any.some((part) => holds(part, answers));
+    return condition.any.some((part) => conditionHolds(part, answers));
   }
   const answer = answers[condition.questionId];
   const { value } = condition;
@@ -1592,7 +1699,7 @@ function padding(value: unknown): number | number[] | undefined {
 }
 
 /** A component's actions. One this SDK doesn't know makes the component unknown. */
-function actions(value: unknown, counts: Counts): Action[] | undefined {
+function actions(value: unknown, context: ReadContext): Action[] | undefined {
   if (value === undefined) {
     return undefined;
   }
@@ -1601,7 +1708,20 @@ function actions(value: unknown, counts: Counts): Action[] | undefined {
     const type = string(action.type);
     switch (type) {
       case 'openUrl':
-        return { type, url: string(action.url, 2048, 1) };
+        return {
+          type,
+          url: string(action.url, 2048, 1),
+          answerParameters:
+            action.answerParameters === undefined
+              ? undefined
+              : array(action.answerParameters, 1, 5).map((item) => {
+                  const parameter = object(item);
+                  const name = string(parameter.name);
+                  const questionId = id(parameter.questionId);
+                  context.passed.push(questionId);
+                  return /^[\w.-]{1,100}$/.test(name) ? { name, questionId } : invalid();
+                }),
+        };
       case 'dismiss':
         return { type };
       case 'track':
@@ -1620,7 +1740,7 @@ function actions(value: unknown, counts: Counts): Action[] | undefined {
                 const branch = object(item);
                 return { when: condition(branch.when), stepId: id(branch.stepId) };
               });
-        counts.stepIds.push(stepId, ...(branches ?? []).map((branch) => branch.stepId));
+        context.stepIds.push(stepId, ...(branches ?? []).map((branch) => branch.stepId));
         return { type, stepId, branches };
       }
       case 'back':
@@ -1630,8 +1750,8 @@ function actions(value: unknown, counts: Counts): Action[] | undefined {
         return { type };
       case 'requestPushPermission':
         // Without push set up, an action this SDK doesn't recognise (clause 9.7).
-        if (!counts.allowed.push) {
-          throw new Unknown(type);
+        if (!context.allowed.push) {
+          throw new UnknownFeature(type);
         }
         return { type, marketingConsent: action.marketingConsent === true };
       case 'setAttribute': {
@@ -1656,14 +1776,21 @@ function actions(value: unknown, counts: Counts): Action[] | undefined {
           string(action.mode);
         }
         return { type };
-      case 'performAction':
+      case 'performAction': {
+        const valueQuestionId =
+          action.valueQuestionId === undefined ? undefined : id(action.valueQuestionId);
+        if (valueQuestionId) {
+          context.passed.push(valueQuestionId);
+        }
         return {
           type,
           action: string(action.action, 100, 1),
           value: action.value === undefined ? undefined : string(action.value, 1000),
+          valueQuestionId,
         };
+      }
       default:
-        throw new Unknown(type);
+        throw new UnknownFeature(type);
     }
   });
 }
@@ -1689,7 +1816,7 @@ export function anchorOf(
 }
 
 /** The longest address a page rule's regular expression is tried on. */
-const MAX_TESTED = 2048;
+const MAX_TESTED_LENGTH = 2048;
 /** About how many steps a regular expression may take: a third of a second at the worst. */
 const MAX_REGEX_STEPS = 2e7;
 
@@ -1700,7 +1827,7 @@ const MAX_REGEX_STEPS = 2e7;
  * Otherwise each repeat, such as `.*`, multiplies the time by the address's length, and
  * each choice, such as `a?`, doubles it.
  */
-function triable(pattern: string): (address: string) => boolean {
+function patternGuard(pattern: string): (address: string) => boolean {
   const tokens =
     pattern.match(/\\.|\[(?:\\.|[^\]])*\]|\(\??|\{\d+(?:,\d*)?\}|[^]/g) ?? [];
   const isRepeat = (token = '') => /^([*+?]|\{\d+(,\d*)?\})$/.test(token);
@@ -1745,7 +1872,9 @@ function triable(pattern: string): (address: string) => boolean {
     const starts = anchored
       ? 1
       : Math.min(length / (loops + 1), from ? address.split(from).length : length);
-    return length <= MAX_TESTED && starts * length ** loops * weight <= MAX_REGEX_STEPS;
+    return (
+      length <= MAX_TESTED_LENGTH && starts * length ** loops * weight <= MAX_REGEX_STEPS
+    );
   };
 }
 

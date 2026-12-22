@@ -8,21 +8,27 @@ import { STORAGE_KEYS } from '../storage/keys.js';
 
 /**
  * Reports sent with or without tracking consent: what the customer entered, as a form
- * submission would be (owner decision, 17 Dec 2026). Without consent nothing else is
- * sent, not even a dismissal: the device remembers it, so the message stays closed there
+ * submission would be (owner decision, 17 Dec 2026), and that a survey closed once
+ * answered. Without consent nothing else is sent, not even any other dismissal: the device remembers it, so the message stays closed there
  * (owner decision, 19 Dec 2026).
  */
-const ALWAYS = ['answered', 'completed'];
+const CONSENT_FREE_TYPES = ['answered', 'completed'];
 
 /**
  * A report of what the customer saw or did: kept and sent only with tracking consent.
- * Without it, only what the customer entered is sent: answers and a choice a click saves.
+ * Without it, only what the customer entered is sent: answers, a choice a click saves, and
+ * the close of an answered survey, which says no more than its answers do.
  */
-export const isTracking = ({ type }: { type?: unknown }, own: unknown = false): boolean =>
-  !ALWAYS.includes(type as string) && !(type === 'clicked' && own === true);
+export const isTracking = (
+  { type, reason }: { type?: unknown; reason?: unknown },
+  own: unknown = false,
+): boolean =>
+  !CONSENT_FREE_TYPES.includes(type as string) &&
+  !(type === 'clicked' && own === true) &&
+  !(type === 'dismissed' && reason === 'completed');
 
 /** This tab's `sessionStorage`, or undefined where it can't be used. */
-export function sessionStore(): Storage | undefined {
+export function tabStorage(): Storage | undefined {
   try {
     return globalThis.sessionStorage;
   } catch {
@@ -31,10 +37,14 @@ export function sessionStore(): Storage | undefined {
 }
 
 /** A stored report, as it may be found: anything may have written the key. */
-type Stored = { owner?: unknown; report?: { type?: unknown }; own?: unknown } | null;
+type StoredReport = {
+  owner?: unknown;
+  report?: { type?: unknown; reason?: unknown };
+  own?: unknown;
+} | null;
 
 /** What to keep. */
-export type Keep =
+export type CleanupReason =
   /**
    * The user signing out goes, or every user (`undefined`); never `stays`, who has signed
    * in since. What this tab saved goes unless it's theirs: nobody else is here now.
@@ -57,7 +67,7 @@ export function cleanInApp(
   storage: KeyValueStorage,
   siteStorage: KeyValueStorage,
   namespace: string,
-  keep: Keep,
+  keep: CleanupReason,
 ): void {
   const key = STORAGE_KEYS.inAppReports(namespace);
   const remove = (from: KeyValueStorage | undefined, name: string) => {
@@ -67,7 +77,7 @@ export function cleanInApp(
       // Storage that can't be used holds nothing to clean.
     }
   };
-  const session = sessionStore();
+  const session = tabStorage();
   const stateKey = STORAGE_KEYS.inAppState(namespace);
   // Whatever the reason, a visitor's messages go: they return with the next connect.
   remove(session, STORAGE_KEYS.inAppVisitorState(namespace));
@@ -85,7 +95,7 @@ export function cleanInApp(
     remove(session, stateKey);
     stored = [];
   }
-  const reports = stored as Stored[];
+  const reports = stored as StoredReport[];
   const kept = reports.filter((entry) =>
     'signingOut' in keep
       ? keep.signingOut === undefined
@@ -96,7 +106,7 @@ export function cleanInApp(
   );
   if (kept.length !== reports.length) {
     const writer = new CrossTabWriter(storage, key);
-    writer.now(() => {
+    writer.immediately(() => {
       writer.wrote();
       if (kept.length) {
         storage.setItem(key, JSON.stringify(kept));

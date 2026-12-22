@@ -55,7 +55,7 @@ pnpm check:consumers # installs the packed tarball with npm, Yarn and pnpm, and 
 script tag build loads), `dist/kirora-sw.js` and the type declarations, with source maps.
 
 `pnpm size` holds the two page bundles to a fixed 20 kB (brotli) ceiling, the in-app code
-each loads to 47 kB, and the service worker to 1.7 kB. The SDK loads on customers' pages, so a change that would cross the
+each loads to 48 kB, and the service worker to 1.7 kB. The SDK loads on customers' pages, so a change that would cross the
 ceiling wins its bytes back elsewhere; raising it is a decision, not a fix.
 
 `test/api.test.ts` runs against a real Kirora API when `KIRORA_API_URL`,

@@ -5,7 +5,7 @@ export const STREAM_WAIT_MS = 10_000;
  * A campaign asked for before it could be shown, for `subject` (anyone signed in or
  * visiting, when undefined), and how its caller hears the end.
  */
-export type Wanted = {
+export type WantedMessage = {
   campaignId: string;
   subject: string | undefined;
   until: number;
@@ -16,8 +16,8 @@ export type Wanted = {
  * Waits in `list` until `settle` is called, then settles as that does; resolves, asking
  * nothing, if that hasn't happened within `STREAM_WAIT_MS`.
  */
-export function wanted(
-  list: Wanted[],
+export function waitForMessage(
+  list: WantedMessage[],
   campaignId: string,
   subject?: string,
   until = Date.now() + STREAM_WAIT_MS,
@@ -30,7 +30,7 @@ export function wanted(
       }
       resolve();
     }, until - Date.now());
-    const entry: Wanted = {
+    const entry: WantedMessage = {
       campaignId,
       subject,
       until,
@@ -44,8 +44,8 @@ export function wanted(
 }
 
 /** Shows everything waiting in `list` on `inApp`, now that it's there. */
-export function settleWanted(
-  list: Wanted[],
+export function showWaiting(
+  list: WantedMessage[],
   inApp: {
     showMessage: (campaignId: string, subject?: string, until?: number) => Promise<void>;
   },
@@ -58,6 +58,6 @@ export function settleWanted(
 }
 
 /** Settles everything waiting in `list` with nothing shown: Kirora is stopping. */
-export function dropWanted(list: Wanted[]): void {
+export function dropWaiting(list: WantedMessage[]): void {
   list.splice(0).forEach(({ settle }) => settle(Promise.resolve()));
 }

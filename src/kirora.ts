@@ -5,12 +5,13 @@ import { EventDelivery } from './events/event-delivery.js';
 import { EventQueue, type QueuedEvent } from './events/event-queue.js';
 import { Identity, isUnnamedSubject, type SignedInUser } from './identity/identity.js';
 import { LazyInApp } from './in-app/lazy.js';
+import { STREAM_WAIT_MS } from './in-app/wanted.js';
 import { NotificationTaps } from './push/notification-taps.js';
 import { WebPush } from './push/web-push.js';
 import { deviceStorage, type KeyValueStorage } from './storage/device-storage.js';
 import { STORAGE_KEYS } from './storage/keys.js';
 import { siteStorage } from './storage/site-storage.js';
-import { cleanInApp, type Keep } from './in-app/cleanup.js';
+import { cleanInApp, type CleanupReason } from './in-app/cleanup.js';
 import { TrackingConsent } from './tracking/consent.js';
 import {
   deviceSecret,
@@ -84,7 +85,7 @@ export class Kirora {
   /** How many of them haven't settled yet. */
   private signingIn = 0;
   /** Cleans in-app storage, whether in-app is on or off, its code loaded or not. */
-  private readonly cleanInApp: (keep: Keep) => void;
+  private readonly cleanInApp: (keep: CleanupReason) => void;
   /** A check whether to start a visitor is due (see `startVisitorIfAllowed`). */
   private waitingForVisitor = false;
   /** Undoes what the constructor started: listeners and timers. */
@@ -316,7 +317,7 @@ export class Kirora {
     }
     this.inApp?.holdVisitor();
     try {
-      await this.inOrder(
+      await this.trackSignIn(
         this.identity.signIn(userTokenOf(userToken), () => this.onSignedIn()),
       );
     } catch (error) {
@@ -327,7 +328,7 @@ export class Kirora {
   }
 
   /** `call`, which showMessage() waits for, with every identify() and logout() before it. */
-  private inOrder<T>(call: Promise<T>): Promise<T> {
+  private trackSignIn<T>(call: Promise<T>): Promise<T> {
     const quietly = () => undefined;
     this.signingIn++;
     const settled = call.then(quietly, quietly).then(() => {
@@ -369,7 +370,7 @@ export class Kirora {
    * page stays open.
    */
   logout(): Promise<void> {
-    return this.inOrder(this.signOut());
+    return this.trackSignIn(this.signOut());
   }
 
   private async signOut(): Promise<void> {
@@ -605,11 +606,12 @@ export class Kirora {
 
   /**
    * Opens Kirora's inbox panel, for a site with its own inbox button. Called while a user
-   * is signing in, it opens once they are. Nothing happens while nobody is signed in or
-   * in-app messages are off.
+   * is signing in, it opens once they are, or not at all if that takes more than 10
+   * seconds. Nothing happens while nobody is signed in or in-app messages are off.
    */
   openInbox(): void {
-    void this.asSignedIn(() => this.inApp?.showInbox(true));
+    const until = Date.now() + STREAM_WAIT_MS;
+    void this.asSignedIn(() => this.inApp?.showInbox(true, until));
   }
 
   closeInbox(): void {
@@ -633,7 +635,7 @@ export class Kirora {
   addInboxListener(listener: InboxListener): void {
     if (typeof listener === 'function' && !this.inboxListeners.has(listener)) {
       this.inboxListeners.add(listener);
-      this.tellInbox(listener);
+      this.notifyInboxListener(listener);
     }
   }
 
@@ -656,7 +658,7 @@ export class Kirora {
    */
   async markInboxMessageRead(messageId: string, read: boolean): Promise<void> {
     await this.asSignedIn(() => {
-      const inbox = this.heldInbox();
+      const inbox = this.loadedInbox();
       if (!inbox.has(String(messageId))) {
         throw new KiroraError(`no inbox message ${messageId}`);
       }
@@ -678,7 +680,7 @@ export class Kirora {
 
   /** Marks every message read. Rejects when Kirora can't be reached. */
   async markAllInboxMessagesRead(): Promise<void> {
-    await this.asSignedIn(() => this.heldInbox().markAllRead());
+    await this.asSignedIn(() => this.loadedInbox().markAllRead());
   }
 
   /**
@@ -686,11 +688,11 @@ export class Kirora {
    * workspace doesn't allow deleting, or the message is transactional.
    */
   async deleteInboxMessage(messageId: string): Promise<void> {
-    await this.asSignedIn(() => this.heldInbox().remove(String(messageId)));
+    await this.asSignedIn(() => this.loadedInbox().remove(String(messageId)));
   }
 
   /** The signed-in user's inbox, once it has loaded; a change asked for before fails. */
-  private heldInbox(): NonNullable<LazyInApp['inbox']> {
+  private loadedInbox(): NonNullable<LazyInApp['inbox']> {
     const inbox = this.inApp?.inbox;
     // Until its list arrives, a change could touch messages nobody has seen.
     if (!inbox?.loaded) {
@@ -715,7 +717,7 @@ export class Kirora {
     );
   }
 
-  private tellInbox(listener: InboxListener): void {
+  private notifyInboxListener(listener: InboxListener): void {
     const inbox = this.inApp?.inbox;
     try {
       listener({
@@ -937,7 +939,7 @@ export class Kirora {
         inboxButton: options.inboxButton !== false,
         inboxChanged: () => {
           for (const listener of this.inboxListeners) {
-            this.tellInbox(listener);
+            this.notifyInboxListener(listener);
           }
         },
         signal: (signal) => {

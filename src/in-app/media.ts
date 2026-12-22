@@ -1,9 +1,9 @@
 // Draws a message's custom html and videos (Message Format clauses 6.11 and 17.4).
 
 import { settledBy } from '../utils/timeout.js';
-import type { Pen } from './components.js';
+import type { DrawContext } from './components.js';
 import type { Component } from './delivery.js';
-import { calm, COVER, h, interactive, px, svg } from './dom.js';
+import { prefersReducedMotion, COVER_STYLE, h, interactive, px, svg } from './dom.js';
 
 /** A document that hasn't loaded in this long has failed (clause 17.4). */
 const HTML_LOAD_MS = 5_000;
@@ -12,12 +12,15 @@ const ACTIVATION_MS = 5_000;
 
 /**
  * Runs first in an html document: `kirora.perform(action)`, and the document's height for
- * a component without one, with whether only the frame's height has just changed.
+ * a component without one, with whether only the frame's height has just changed. It's
+ * where the lowest element ends: `scrollHeight` is never less than the frame's own height.
  */
-const BRIDGE =
+const BRIDGE_SCRIPT =
   'window.kirora={perform:function(a){parent.postMessage({kirora:"perform",action:a},"*")}};' +
   'addEventListener("load",function(){var r=!1,w=innerWidth,e=document.documentElement,' +
-  's=function(){parent.postMessage({kirora:"height",height:e.scrollHeight,resized:r},"*")};s();' +
+  's=function(){var h=0;document.querySelectorAll("*").forEach(function(n){' +
+  'h=Math.max(h,n.getBoundingClientRect().bottom+scrollY)});' +
+  'parent.postMessage({kirora:"height",height:Math.min(e.scrollHeight,Math.ceil(h)),resized:r},"*")};s();' +
   'addEventListener("resize",function(){r=w===(w=innerWidth);' +
   'requestAnimationFrame(function(){setTimeout(function(){r=!1})})});' +
   'if(window.ResizeObserver)new ResizeObserver(s).observe(e)});';
@@ -28,7 +31,7 @@ const BRIDGE =
  * (clause 17.4). It can only ask for actions, by message, which are checked.
  */
 export function drawHtml(
-  { handlers, loading, stops }: Pen,
+  { handlers, loading, stops }: DrawContext,
   html: Extract<Component, { type: 'html' }>,
 ): HTMLElement {
   const frame = h(
@@ -46,7 +49,7 @@ export function drawHtml(
     '<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="' +
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
     "img-src https:; font-src https:; form-action 'none'\">" +
-    `<script>${BRIDGE}</script>` +
+    `<script>${BRIDGE_SCRIPT}</script>` +
     html.html.replace(/^\s*<!doctype[^>]*>/i, '');
   let loads = 0;
   frame.addEventListener('load', () => {
@@ -129,7 +132,9 @@ export function drawHtml(
       // One that echoes still does when the page's width changes.
       echoes =
         (data.resized || echoes > 2) && growth > 0 && growth === grew ? echoes + 1 : 0;
-      if (html.height === undefined && height > 0 && echoes < 3) {
+      // Shorter only because the frame is (`90vh`), it would shrink for ever.
+      const shrinks = data.resized && growth < 0;
+      if (html.height === undefined && height > 0 && echoes < 3 && !shrinks) {
         frame.style.height = `${Math.min(height, 2_000)}px`;
         [shown, grew] = [height, growth];
       }
@@ -153,7 +158,7 @@ export function drawHtml(
  * file plays here; YouTube and Vimeo in their own players (clause 6.11).
  */
 export function drawVideo(
-  { handlers, stops }: Pen,
+  { handlers, stops }: DrawContext,
   video: Extract<Component, { type: 'video' }>,
 ): HTMLElement {
   const { source } = video;
@@ -167,7 +172,7 @@ export function drawVideo(
   element.append(h('div', { 'padding-top': `${(video.height / video.width) * 100}%` }));
   const poster = h(
     'img',
-    { position: 'absolute', ...COVER, 'object-fit': 'cover' },
+    { position: 'absolute', ...COVER_STYLE, 'object-fit': 'cover' },
     { src: video.poster, alt: '' },
   );
   const play = h(
@@ -215,9 +220,12 @@ export function drawVideo(
     handlers.video(video.id, 'failed');
   };
   const pause = () => {
-    if (player instanceof HTMLVideoElement && !player.paused) {
-      pausing = true;
-      player.pause();
+    if (player instanceof HTMLVideoElement) {
+      // One the customer paused stays where it is.
+      if (!player.paused) {
+        pausing = true;
+        player.pause();
+      }
     } else if (player) {
       // A service's player can't be paused from here: it goes, and can play again.
       showPoster(true);
@@ -235,7 +243,7 @@ export function drawVideo(
     if (source.kind === 'file') {
       const file = h(
         'video',
-        { position: 'absolute', ...COVER, background: '#000' },
+        { position: 'absolute', ...COVER_STYLE, background: '#000' },
         { src: source.url, poster: video.poster, controls: '', playsinline: '' },
       ) as HTMLVideoElement;
       file.setAttribute('aria-label', video.label);
@@ -291,7 +299,7 @@ export function drawVideo(
         : `https://player.vimeo.com/video/${source.videoId}?autoplay=1${source.hash ? `&h=${source.hash}` : ''}`;
     const frame = h(
       'iframe',
-      { position: 'absolute', ...COVER, border: '0' },
+      { position: 'absolute', ...COVER_STYLE, border: '0' },
       {
         src: address,
         title: video.label,
@@ -321,7 +329,7 @@ export function drawVideo(
   const observer =
     video.autoplay &&
     typeof IntersectionObserver === 'function' &&
-    !calm() &&
+    !prefersReducedMotion() &&
     connection?.saveData !== true
       ? new IntersectionObserver(
           ([entry]) => {

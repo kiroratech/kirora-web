@@ -25,6 +25,10 @@ workspace doesn't use in-app messages yet; it then stops until the tab closes. S
   change colour once it's full. Tabs switch between panels, such as monthly and yearly
   prices; only the questions on the panel showing are asked. A row can scroll sideways,
   for a row of cards. A choice option can show a detail at its end, such as a price.
+- A link or an app action can carry the option a customer chose, such as the plan to
+  check out: links gain it as a query parameter, and `handleInAppAction` gets it as
+  `value`. What a customer types is never passed on. A question can be shared by tabs,
+  such as monthly and yearly plans, and a thank-you step can close by itself.
 - An image can be drawn in one colour, such as an icon in the accent colour. An inbox
   message's icon can have its own colour and background.
 - Text can be crossed out, and set in a semibold weight.
@@ -58,8 +62,8 @@ workspace doesn't use in-app messages yet; it then stops until the tab closes. S
   120).
 - Messages have a soft shadow and respond to the pointer, a tap and the keyboard:
   buttons and options change colour under the pointer, focus from the keyboard shows a
-  ring, list options show a radio or tick mark, stars fill as you point at them, scales
-  split into even rows, and tooltips point at their element. A tooltip shows on the side
+  ring, list options show a radio or tick mark, stars fill as you point at them, and
+  tooltips point at their element. A tooltip shows on the side
   it names when it fits there, and otherwise on the side with the most room, so it never
   covers its element.
 - `handleDeepLink`, `handleInAppAction` and `linkSchemes` decide how a message's links
@@ -72,10 +76,19 @@ workspace doesn't use in-app messages yet; it then stops until the tab closes. S
   list with `addInboxListener()`, `getInboxMessages()`, `markInboxMessageRead()`,
   `markAllInboxMessagesRead()`, `deleteInboxMessage()` and `openInboxMessage()`.
 - Messages and the inbox follow Kirora's new design: fields and options with clearer
-  borders, a focus ring in the text colour, separate cells on a 0 to 10 scale, a close
-  button that's easier to tap, and smoother motion that turns into a short fade when the
-  device asks for less motion. Long messages keep their buttons in view while the rest
-  scrolls. Banners can be swiped away on touch screens.
+  borders, a focus ring in the text colour, a close button that's easier to tap, and
+  smoother motion that turns into a short fade when the device asks for less motion. Long
+  messages keep their buttons in view while the rest scrolls. Banners can be swiped away
+  on touch screens.
+- The close button of a modal or fullscreen message sits over its top corner, so it no
+  longer takes a row of its own. The first words keep clear of it, and it
+  has a backing that shows it on a picture.
+- A 0 to 10 scale stays on one row on a phone, with its cells joined where there's no
+  room to space them out. On a very narrow screen it splits into even rows.
+- Buttons side by side stack when a label doesn't fit on one line, with the main button
+  on top. A link button's words line up with the text above and below it.
+- When a customer submits a survey and the message closes, it counts as completed, not
+  as dismissed.
 - Dropdown questions open their own list under the field, with the chosen option ticked
   and a search box when there are more than 10 options. They work with the keyboard and
   screen readers, like the browser's own.

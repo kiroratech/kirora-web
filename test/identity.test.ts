@@ -1,5 +1,6 @@
-import { expect, it } from 'vitest';
-import { Identity } from '../src/identity/identity.js';
+import { expect, it, vi } from 'vitest';
+import { ClientApi } from '../src/api/client-api.js';
+import { Identity, type SignedInUser } from '../src/identity/identity.js';
 import { tokenFor } from './fake-kirora.js';
 
 /** A `fetchUserToken` whose answers the test hands out. */
@@ -147,4 +148,21 @@ it("doesn't keep Node running with its refresh timer, as when server rendering",
     .refreshTimer;
   expect(timer.hasRef()).toBe(false);
   identity.end();
+});
+
+it("stops sending a visitor's token once Kirora refuses it", async () => {
+  const fetchMock = vi.fn(() => Promise.resolve(new Response(null, { status: 401 })));
+  vi.stubGlobal('fetch', fetchMock);
+  const api = new ClientApi({ clientKey: 'key' }, new Identity(undefined));
+  const visitor: SignedInUser = {
+    token: 'visitor-token',
+    expiresAt: undefined,
+    subject: 'visitor:1',
+    tokenSubject: null,
+    visitor: true,
+  };
+  const send = () => api.request('POST', '/in-app/reports', { body: {}, as: visitor });
+  await expect(send()).rejects.toMatchObject({ status: 401 });
+  await expect(send()).rejects.toMatchObject({ status: 401 });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });

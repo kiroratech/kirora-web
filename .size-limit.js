@@ -27,7 +27,7 @@ export default [
   {
     name: 'npm: in-app code, loaded with inApp (chunks/in-app-*.js)',
     path: 'dist/chunks/in-app-*.js',
-    limit: '47 kB',
+    limit: '48 kB',
   },
   {
     name: 'Script tag (kirora.min.js)',
@@ -37,7 +37,7 @@ export default [
   {
     name: 'Script tag: in-app code, loaded with inApp (kirora-in-app.min.js)',
     path: 'dist/kirora-in-app.min.js',
-    limit: '47 kB',
+    limit: '48 kB',
   },
   {
     name: 'Service worker (kirora-sw.js)',

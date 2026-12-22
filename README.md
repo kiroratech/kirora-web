@@ -269,6 +269,9 @@ next. Withdrawing consent deletes the token.
 - **Actions** your app agreed with the message's author, such as opening your chat, go to
   `handleInAppAction`. The message's author writes each action's name and value, so check
   them before you act on them.
+- **Chosen options** can be added to a link as query parameters, or given to
+  `handleInAppAction` as the `value`. Customers can change these, so look up a plan's price
+  yourself rather than trusting the link.
 - **`addInAppListener()`** tells you when a message is shown, clicked, closed or fails,
   with its ids. It can't change what the SDK does. A message counts as displayed after a
   second with at least half of it in view, or filling at least half the screen's height.
@@ -288,6 +291,8 @@ count, inside the element marked `data-kirora-inbox` (such as
 `<span data-kirora-inbox></span>` in your header) or in the corner you chose in Kirora.
 The bell opens a panel with the messages, newest first. To use your own button, set
 `inboxButton: false`, show the count from `addInboxListener()` and call `openInbox()`.
+Called while a user is signing in, it opens the panel once they are, unless that takes
+more than 10 seconds.
 
 To show the inbox in a page of your own, such as a Notifications page, mark an element
 with `data-kirora-inbox-list` and give it a height, for example

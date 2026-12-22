@@ -21,7 +21,7 @@ export class Backoff {
   }
 
   /** A failure: the wait before the next try, at least `atLeast` (e.g. `Retry-After`). */
-  failed(atLeast = 0): number {
+  nextWait(atLeast = 0): number {
     const jittered = Math.min(this.next * (1 + Math.random() / 2), this.most);
     const wait = Math.max(jittered, atLeast);
     this.next = Math.min(this.next * 2, this.most);
@@ -29,7 +29,7 @@ export class Backoff {
   }
 
   /** A success: the next failure waits `first` again. */
-  succeeded(): void {
+  reset(): void {
     this.next = this.first;
   }
 }

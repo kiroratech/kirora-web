@@ -22,7 +22,7 @@ const CATCH_UP_PAUSE_MS = 1;
 /**
  * Changes to one `localStorage` key that every tab of the site makes in turn, each seeing
  * the others' latest write: the event queue's and the in-app reports'. Each write of the
- * key made under `exclusively()` or `now()` must be counted with `wrote()`.
+ * key made under `exclusively()` or `immediately()` must be counted with `wrote()`.
  */
 export class CrossTabWriter {
   /** Beside the key: the revision of the write it shows (see `readRevision`). */
@@ -47,7 +47,7 @@ export class CrossTabWriter {
    * Runs `operation` at once, without waiting for the lock (as for a page that may be
    * closing), counted like a locked write so a tab under the lock waits to see it.
    */
-  now<Result>(operation: () => Result): Result {
+  immediately<Result>(operation: () => Result): Result {
     const { result, revision } = this.run(operation, 0);
     if (revision) {
       writeRevision(this.key, revision).catch(() => undefined);

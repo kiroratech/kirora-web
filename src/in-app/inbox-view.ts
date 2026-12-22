@@ -5,30 +5,30 @@
 import type { InboxEntry, InboxSettings } from './delivery.js';
 import {
   ALERT,
-  CALM_MS,
-  calm,
+  REDUCED_MOTION_MS,
+  prefersReducedMotion,
   colorVariables,
   contrast,
-  COVER,
+  COVER_STYLE,
   CROSS,
   ENTER_EASING,
   font,
   h,
-  HIDDEN,
+  VISUALLY_HIDDEN,
   interactive,
   isNarrow,
   paintIn,
   SHADOWS,
   svg,
-  tint,
+  tintOnInteraction,
   TRANSITION_MS,
   type Style,
 } from './dom.js';
-import { focusStill, trapTab } from './focus.js';
+import { focusWithoutScrolling, trapTab } from './focus.js';
 import type { Inbox } from './inbox.js';
 import type { InboxTheme } from './inbox-theme.js';
 import { watchDocument } from './placements.js';
-import { sentWhen } from './sent-when.js';
+import { sentOn, sentWhen } from './sent-when.js';
 import type { Log } from '../utils/log.js';
 
 /** The element a site marks for Kirora's button. */
@@ -41,7 +41,7 @@ const ENVELOPE =
 const MORE = 'M5 12h.01M12 12h.01M19 12h.01';
 
 /** Words of the SDK's own, where the workspace's settings have none (template 5.3). */
-const WORDS = {
+const DEFAULT_LABELS = {
   title: 'Inbox',
   emptyTitle: 'No messages yet',
   emptyText: 'Messages you receive will appear here.',
@@ -66,7 +66,7 @@ const WORDS = {
  * How the inbox looks until Kirora has answered: a list or a panel asked for already says
  * that it's loading, or can't. Kirora's own default colours.
  */
-const UNKNOWN: InboxSettings = {
+const INITIAL_SETTINGS: InboxSettings = {
   icon: 'bell',
   position: 'inline',
   unreadIndicatorColor: 'accent',
@@ -96,7 +96,7 @@ const CHANGE_FAILED_MS = 5_000;
 /** An open list is drawn again this often, so "5 min" becomes "6 min". */
 const CLOCK_MS = 60_000;
 
-type Lines = Record<string, string> | undefined;
+type Translations = Record<string, string> | undefined;
 
 /** The page's language, then the browser's, as asked for words; `language` is them all. */
 function pageLanguage(): { languages: string[]; language: string } {
@@ -105,7 +105,7 @@ function pageLanguage(): { languages: string[]; language: string } {
 }
 
 /** Words in the page's language, or the nearest one given, or the SDK's own. */
-function wordsFor(byLanguage: Lines, own: string): string {
+function translate(byLanguage: Translations, own: string): string {
   if (!byLanguage) {
     return own;
   }
@@ -125,7 +125,7 @@ function wordsFor(byLanguage: Lines, own: string): string {
 }
 
 /** A decorative image, faintly filled until it loads, gone if it can't. */
-function picture(src: string, style: Style): HTMLElement {
+function decorativeImage(src: string, style: Style): HTMLElement {
   const image = h(
     'img',
     {
@@ -141,7 +141,7 @@ function picture(src: string, style: Style): HTMLElement {
 }
 
 /** An inbox colour as CSS: a hex, or the look's colour, its soft or muted shade if unset. */
-const named = (name: string) =>
+const inboxColor = (name: string) =>
   name.startsWith('#')
     ? name
     : `var(--k-${name}${
@@ -204,7 +204,7 @@ export class InboxView {
   private merged:
     { from: InboxSettings; theme: InboxTheme; settings: InboxSettings } | undefined;
   /** The inbox lists drawn in the site's own page, by their element. */
-  private readonly lists = new Map<Element, InboxView>();
+  private readonly listViews = new Map<Element, InboxView>();
 
   constructor(
     private readonly inbox: Inbox,
@@ -212,11 +212,11 @@ export class InboxView {
     private readonly withButton: boolean,
     private readonly log: Log,
     /** For an inbox list in the site's page: its element, which it fills, */
-    private readonly into?: Element,
+    private readonly container?: Element,
     /** and the view that owns it, whose look it has and which tells it of changes. */
     private readonly owner?: InboxView,
   ) {
-    if (!into) {
+    if (!container) {
       inbox.onStatus = () => this.update();
     }
   }
@@ -248,7 +248,7 @@ export class InboxView {
     if (this.owner) {
       return this.owner.settings;
     }
-    const from = this.inbox.settings ?? UNKNOWN;
+    const from = this.inbox.settings ?? INITIAL_SETTINGS;
     const { theme } = this;
     if (!theme) {
       return from;
@@ -282,8 +282,11 @@ export class InboxView {
    * A label in the page's language, as Kirora sends it, or the SDK's English before
    * Kirora has answered; `{count}` and `{title}` filled in.
    */
-  private label(name: keyof typeof WORDS, fill: Record<string, string> = {}): string {
-    return wordsFor(this.settings.labels?.[name], WORDS[name]).replace(
+  private label(
+    name: keyof typeof DEFAULT_LABELS,
+    fill: Record<string, string> = {},
+  ): string {
+    return translate(this.settings.labels?.[name], DEFAULT_LABELS[name]).replace(
       /\{(count|title)\}/g,
       (all, key: string) => fill[key] ?? all,
     );
@@ -312,7 +315,7 @@ export class InboxView {
       return;
     }
     const { settings } = this;
-    if (this.into) {
+    if (this.container) {
       this.mount(settings);
     } else {
       // Where the button goes and how it looks is Kirora's to say.
@@ -341,7 +344,7 @@ export class InboxView {
     this.button?.setAttribute('aria-expanded', String(open));
     if (open) {
       this.focusBefore = document.activeElement as HTMLElement | null;
-      this.panelLayer = this.layer(this.settings, document.body, {
+      this.panelLayer = this.createLayer(this.settings, document.body, {
         all: 'initial',
         position: 'fixed',
         top: '0',
@@ -368,7 +371,7 @@ export class InboxView {
         before !== this.buttonLayer?.host;
       const back = onSite ? before : this.button;
       if (back) {
-        focusStill(back);
+        focusWithoutScrolling(back);
       }
     }
   }
@@ -378,7 +381,7 @@ export class InboxView {
    * panel closes, as it would cover it; a list in the site's page stays.
    */
   private openEntry(messageId: string, button?: 'primary' | 'secondary'): void {
-    if (!this.inbox.open(messageId, button) || this.into) {
+    if (!this.inbox.open(messageId, button) || this.container) {
       return;
     }
     // The site may have moved the focus to what it opened: it stays there.
@@ -414,7 +417,7 @@ export class InboxView {
       return;
     }
     this.open = true;
-    this.panelLayer = this.layer(settings, this.into!, {
+    this.panelLayer = this.createLayer(settings, this.container!, {
       all: 'initial',
       display: 'block',
       height: '100%',
@@ -429,18 +432,18 @@ export class InboxView {
   private drawLists(): void {
     this.watchForSlot();
     const found = new Set(document.querySelectorAll?.(LIST) ?? []);
-    this.lists.forEach((view, element) => {
+    this.listViews.forEach((view, element) => {
       // Gone, or emptied by the site: drawn again from the start.
       if (!found.has(element) || !view.panelLayer?.host.isConnected) {
         view.destroy();
-        this.lists.delete(element);
+        this.listViews.delete(element);
       }
     });
     found.forEach((element) => {
-      let view = this.lists.get(element);
+      let view = this.listViews.get(element);
       if (!view) {
         view = new InboxView(this.inbox, false, this.log, element, this);
-        this.lists.set(element, view);
+        this.listViews.set(element, view);
       }
       view.update();
     });
@@ -460,7 +463,10 @@ export class InboxView {
         return;
       }
       this.closeMenu(false);
-      if (!this.into && !(this.buttonLayer && path.includes(this.buttonLayer.host))) {
+      if (
+        !this.container &&
+        !(this.buttonLayer && path.includes(this.buttonLayer.host))
+      ) {
         this.show(false);
       }
     };
@@ -474,7 +480,7 @@ export class InboxView {
     });
     const pressed = (event: KeyboardEvent) => {
       // As the whole screen, it covers the page: Tab stays inside.
-      if (event.key === 'Tab' && !this.into && isNarrow()) {
+      if (event.key === 'Tab' && !this.container && isNarrow()) {
         trapTab(event, this.panel!, this.panelLayer!.shadow.activeElement);
       }
       if (event.key !== 'Escape') {
@@ -484,16 +490,18 @@ export class InboxView {
       if (this.menu) {
         event.stopPropagation();
         this.closeMenu(true);
-      } else if (!this.into) {
+      } else if (!this.container) {
+        // This key press closes the panel alone, not a message behind it.
+        event.stopPropagation();
         this.show(false);
       }
     };
     // A list in the page may scroll with it, or with any box around it.
-    const moved = () => (this.into ? this.nearEnd() : this.placePanel());
+    const moved = () => (this.container ? this.nearEnd() : this.placePanel());
     document.addEventListener('pointerdown', outside, true);
     addEventListener('keydown', pressed, true);
     addEventListener('resize', moved);
-    if (this.into) {
+    if (this.container) {
       addEventListener('scroll', moved, { capture: true, passive: true });
     }
     this.panelStops.push(() => {
@@ -525,11 +533,11 @@ export class InboxView {
   destroy(): void {
     this.destroyed = true;
     clearTimeout(this.failedTimer);
-    if (!this.into) {
+    if (!this.container) {
       this.inbox.onStatus = undefined;
     }
-    this.lists.forEach((view) => view.destroy());
-    this.lists.clear();
+    this.listViews.forEach((view) => view.destroy());
+    this.listViews.clear();
     this.stops.forEach((stop) => stop());
     this.stopWatching?.();
     this.closePanel();
@@ -563,7 +571,7 @@ export class InboxView {
       }
     }
     if (!this.button) {
-      this.buttonLayer = this.layer(
+      this.buttonLayer = this.createLayer(
         settings,
         this.slot ?? document.body,
         this.slot
@@ -596,9 +604,9 @@ export class InboxView {
           this.inbox.settings?.position === 'inline' &&
           slot !== this.slot) ||
         (this.buttonLayer && !this.buttonLayer.host.isConnected) ||
-        lists.length !== this.lists.size ||
+        lists.length !== this.listViews.size ||
         [...lists].some(
-          (element) => !this.lists.get(element)?.panelLayer?.host.isConnected,
+          (element) => !this.listViews.get(element)?.panelLayer?.host.isConnected,
         )
       ) {
         this.update();
@@ -606,7 +614,7 @@ export class InboxView {
     });
   }
 
-  private layer(settings: InboxSettings, parent: Element, style: Style): Layer {
+  private createLayer(settings: InboxSettings, parent: Element, style: Style): Layer {
     const host = h('div', style);
     const shadow = host.attachShadow({ mode: 'closed' });
     const root = h('div', {
@@ -712,7 +720,7 @@ export class InboxView {
       { 'aria-hidden': 'true' },
     );
     button.append(this.badge);
-    tint(button, 'grey', floating ? 'var(--k-background)' : 'transparent');
+    tintOnInteraction(button, 'grey', floating ? 'var(--k-background)' : 'transparent');
     button.addEventListener('click', () => this.show(!this.open));
     this.button = button;
     this.buttonLayer!.root.append(button);
@@ -739,7 +747,7 @@ export class InboxView {
   }
 
   private drawPanel(): void {
-    const inPage = !!this.into;
+    const inPage = !!this.container;
     // In the site's page it fills the element the site sized: no edge, corners or shadow.
     const panel = h(
       'div',
@@ -824,7 +832,7 @@ export class InboxView {
     if (!panel?.animate) {
       return;
     }
-    const less = calm();
+    const less = prefersReducedMotion();
     const below = panel.style.top !== '' && panel.style.top !== '0px';
     const from = isNarrow() ? 40 : below ? -8 : 8;
     panel.animate(
@@ -832,13 +840,13 @@ export class InboxView {
         { opacity: 0, transform: less ? 'none' : `translateY(${from}px)` },
         { opacity: 1, transform: 'none' },
       ],
-      { duration: less ? CALM_MS : TRANSITION_MS, easing: ENTER_EASING },
+      { duration: less ? REDUCED_MOTION_MS : TRANSITION_MS, easing: ENTER_EASING },
     );
   }
 
   private placePanel(): void {
     const panel = this.panel;
-    if (!panel || this.into) {
+    if (!panel || this.container) {
       return;
     }
     const { settings } = this;
@@ -861,7 +869,7 @@ export class InboxView {
   /** Beside the button, on the side with room; or the whole screen when narrow. */
   private panelPlace(narrow: boolean): Style {
     if (narrow) {
-      return COVER;
+      return COVER_STYLE;
     }
     const width = Math.min(this.look?.panelWidth ?? PANEL_WIDTH, innerWidth - 16);
     const rect = this.button?.getBoundingClientRect();
@@ -940,9 +948,9 @@ export class InboxView {
     if (!loaded) {
       this.rows.clear();
       if (downSince !== undefined) {
-        note('failed', () => this.failed());
+        note('failed', () => this.drawFailed());
       } else if (now - this.openedAt >= LOADING_AFTER_MS) {
-        note('loading', () => this.loading());
+        note('loading', () => this.drawLoading());
       } else {
         this.statusTimer = setTimeout(
           () => this.update(),
@@ -960,11 +968,11 @@ export class InboxView {
       (downSince !== undefined && now - downSince >= OFFLINE_AFTER_MS);
     if (now - this.failedAt < CHANGE_FAILED_MS) {
       note(`changeFailed ${this.failedAt}`, () =>
-        this.noteBar(this.label('changeFailed'), 'alert'),
+        this.drawNoteBar(this.label('changeFailed'), 'alert'),
       );
     }
     if (offline) {
-      note('offline', () => this.noteBar(this.label('offline'), 'status'));
+      note('offline', () => this.drawNoteBar(this.label('offline'), 'status'));
     } else if (downSince !== undefined) {
       this.statusTimer = setTimeout(
         () => this.update(),
@@ -975,13 +983,13 @@ export class InboxView {
       this.rows.clear();
       if (!this.inbox.hasMore) {
         note('empty', () =>
-          this.note(BELL, this.label('emptyTitle'), this.label('emptyText')),
+          this.drawNote(BELL, this.label('emptyTitle'), this.label('emptyText')),
         );
       } else if (this.olderFailed) {
-        note('failed', () => this.failed());
+        note('failed', () => this.drawFailed());
       } else {
         // All those held went, but there are older ones.
-        note('loading', () => this.loading());
+        note('loading', () => this.drawLoading());
         this.inbox.fetchNextPage().catch(() => {
           this.olderFailed = true;
           this.update();
@@ -1022,7 +1030,7 @@ export class InboxView {
   }
 
   /** Grey rows where messages will be, while the first list loads. */
-  private loading(): HTMLElement {
+  private drawLoading(): HTMLElement {
     const rows = h(
       'li',
       { padding: '0' },
@@ -1064,8 +1072,8 @@ export class InboxView {
   }
 
   /** Nothing held and Kirora can't be reached: what happened, and Try again. */
-  private failed(): HTMLElement {
-    const failed = this.note(
+  private drawFailed(): HTMLElement {
+    const failed = this.drawNote(
       ALERT,
       this.label('loadFailedTitle'),
       this.label('loadFailedText'),
@@ -1086,7 +1094,7 @@ export class InboxView {
       { type: 'button' },
     );
     retry.textContent = this.label('tryAgain');
-    tint(retry, 'filled', '', 3);
+    tintOnInteraction(retry, 'filled', '', 3);
     retry.addEventListener('click', () => {
       this.olderFailed = false;
       this.inbox.retry();
@@ -1107,7 +1115,7 @@ export class InboxView {
   }
 
   /** A line above the messages: they're saved ones, or a change wasn't saved. */
-  private noteBar(text: string, role: string): HTMLElement {
+  private drawNoteBar(text: string, role: string): HTMLElement {
     const note = h(
       'li',
       {
@@ -1124,7 +1132,7 @@ export class InboxView {
   }
 
   /** An icon, a title and a line, centred in the panel: empty, or failed. */
-  private note(icon: string, title: string, text: string): HTMLElement {
+  private drawNote(icon: string, title: string, text: string): HTMLElement {
     const note = h('li', {
       flex: '1 1 auto',
       display: 'flex',
@@ -1198,11 +1206,11 @@ export class InboxView {
         'justify-content': 'center',
         'border-radius': '10px',
         background: entry.iconBackgroundColor
-          ? named(entry.iconBackgroundColor)
+          ? inboxColor(entry.iconBackgroundColor)
           : 'var(--k-text-4)',
         'margin-inline-end': '12px',
       });
-      const icon = picture(entry.iconUrl, {
+      const icon = decorativeImage(entry.iconUrl, {
         width: '24px',
         height: '24px',
         'border-radius': '0',
@@ -1210,7 +1218,7 @@ export class InboxView {
         'object-fit': 'contain',
       });
       if (entry.iconColor) {
-        paintIn(icon, entry.iconUrl, named(entry.iconColor), 'contain');
+        paintIn(icon, entry.iconUrl, inboxColor(entry.iconColor), 'contain');
       }
       // No empty tile for an icon that doesn't load.
       icon.addEventListener('error', () => tile.remove(), { once: true });
@@ -1246,7 +1254,7 @@ export class InboxView {
       // Heard instead of the title, as the label puts the words in its language's order.
       const seen = h('span', {}, { 'aria-hidden': 'true' });
       seen.textContent = entry.title;
-      const heard = h('span', HIDDEN);
+      const heard = h('span', VISUALLY_HIDDEN);
       heard.textContent = this.label('unreadMessage', { title: entry.title });
       title.textContent = '';
       title.append(heard, seen);
@@ -1262,7 +1270,7 @@ export class InboxView {
       },
       {
         datetime: new Date(entry.sentAt).toISOString(),
-        title: new Date(entry.sentAt).toLocaleString(entry.language),
+        title: sentOn(entry.sentAt, entry.language),
       },
     );
     time.textContent = sentWhen(entry.sentAt, entry.language);
@@ -1284,7 +1292,7 @@ export class InboxView {
     // Its picture, wide under the words, as in a push; decorative.
     if (entry.imageUrl) {
       open.append(
-        picture(entry.imageUrl, {
+        decorativeImage(entry.imageUrl, {
           display: 'block',
           width: '100%',
           'max-height': '200px',
@@ -1316,7 +1324,7 @@ export class InboxView {
           { type: 'button', 'data-k-key': `${entry.messageId}:${index}` },
         );
         control.textContent = button.title;
-        tint(control, primary ? 'filled' : 'accent', 'transparent', 3);
+        tintOnInteraction(control, primary ? 'filled' : 'accent', 'transparent', 3);
         control.addEventListener('click', () =>
           this.openEntry(entry.messageId, primary ? 'primary' : 'secondary'),
         );
@@ -1394,7 +1402,7 @@ export class InboxView {
         { type: 'button', role: 'menuitem' },
       );
       control.textContent = words;
-      tint(control, 'grey');
+      tintOnInteraction(control, 'grey');
       control.addEventListener('click', () => {
         this.closeMenu(true);
         run();
@@ -1458,7 +1466,7 @@ export class InboxView {
       },
       { type: 'button' },
     );
-    tint(button, 'accent');
+    tintOnInteraction(button, 'accent');
     button.addEventListener('click', onClick);
     return button;
   }
@@ -1485,7 +1493,7 @@ export class InboxView {
       { type: 'button', 'aria-label': label },
     );
     button.append(svg(path, size, stroke));
-    tint(button, 'grey');
+    tintOnInteraction(button, 'grey');
     button.addEventListener('click', (event) => {
       event.stopPropagation();
       onClick();

@@ -2,7 +2,7 @@
 // draws its content with these.
 
 import {
-  tabShown,
+  shownTabIndex,
   type Action,
   type Component,
   type Size,
@@ -11,24 +11,26 @@ import {
 } from './delivery.js';
 import {
   color,
-  COVER,
+  COVER_STYLE,
   effectStyle,
   fill,
   font,
-  given,
+  withoutUndefined,
   h,
   interactive,
+  onWidthChange,
   paddingStyle,
   paintIn,
   px,
-  SOFT,
+  ACCENT_SOFT_COLOR,
   svg,
   TICK,
-  tint,
+  tintOnInteraction,
   type Style,
   type Theme,
   WEIGHTS,
 } from './dom.js';
+import { focusWithoutScrolling } from './focus.js';
 import { drawHtml, drawVideo } from './media.js';
 import { questionControls } from './question-controls.js';
 import type { Entry } from './questions.js';
@@ -70,9 +72,9 @@ export type ComponentHandlers = {
   /** An image failed to load. The message stays open (clause 15.3). */
   imageFailed(): void;
   /** What the customer entered before in a question, to draw it again (clause 10.1). */
-  entry(questionId: string): Entry | undefined;
+  entry(key: string): Entry | undefined;
   /** The customer changed what they entered in a question. */
-  entered(questionId: string, entry: Entry): void;
+  entered(key: string, entry: Entry): void;
   /** Keeps something with the answers that isn't one, such as the tab showing. */
   keep(key: string, entry: Entry): void;
   /**
@@ -89,7 +91,7 @@ export type ComponentHandlers = {
 };
 
 /** Components as drawn. */
-export type Drawing = {
+export type DrawnComponents = {
   element: HTMLElement;
   /** The questions, by id. */
   fields: Map<string, Field>;
@@ -107,10 +109,10 @@ type Field = {
 };
 
 /** Numbers each set of tabs, for the ids that tie a tab to its panel. */
-let tabLists = 0;
+let tabListCount = 0;
 
 /** What the parts of one drawing share: the message's look, and what it's made so far. */
-export type Pen = {
+export type DrawContext = {
   theme: Theme;
   handlers: ComponentHandlers;
   direction: 'ltr' | 'rtl';
@@ -126,6 +128,21 @@ export type Pen = {
   drawSpan: (span: Span, componentId: string | undefined) => HTMLElement;
 };
 
+type Button = Extract<Component, { type: 'button' }>;
+
+const isButton = (component: Component): component is Button =>
+  component.type === 'button';
+
+/** A link with nothing drawn round it and no padding of its own. */
+const isPlainLink = (component: Component): boolean =>
+  isButton(component) &&
+  component.variant === 'link' &&
+  (component.width ?? 'fit') === 'fit' &&
+  component.padding === undefined &&
+  !component.backgroundColor &&
+  !component.borderColor &&
+  !component.borderWidth;
+
 /**
  * Draws `root` and the components inside it. Nothing the delivery holds is read as
  * markup: text is set as text.
@@ -137,14 +154,14 @@ export function drawComponents(
   direction: 'ltr' | 'rtl' = 'ltr',
   /** The message's, for the names of countries. */
   language = 'en',
-): Drawing {
+): DrawnComponents {
   const scale = (size: number) => `${Math.round((size * theme.baseFontSize) / 16)}px`;
   const fields = new Map<string, Field>();
   /** Stop the videos: one taken off the page would play on (clause 6.11). */
   const stops: (() => void)[] = [];
   /** The html documents loading. */
   const loading: Promise<boolean>[] = [];
-  const pen: Pen = {
+  const drawContext: DrawContext = {
     theme,
     handlers,
     direction,
@@ -156,7 +173,7 @@ export function drawComponents(
     textStyle,
     drawSpan,
   };
-  const drawQuestion = questionControls(pen);
+  const drawQuestion = questionControls(drawContext);
   return {
     element: draw(root, 'column'),
     fields,
@@ -165,7 +182,7 @@ export function drawComponents(
   };
 
   /** Makes `element` run `actions` when clicked, or activated with Enter or Space. */
-  function activatable(
+  function makeActivatable(
     element: HTMLElement,
     componentId: string,
     actions: Action[],
@@ -195,7 +212,7 @@ export function drawComponents(
   }
 
   /** How a child of `parent` takes its width and height (clause 7). */
-  function sized(
+  function applySize(
     element: HTMLElement,
     parent: 'row' | 'column' | 'stack',
     width: Size,
@@ -229,7 +246,7 @@ export function drawComponents(
    * Sizes a picture, video or line, which has no words to be as wide as: `own` is how
    * wide it is to `fit`. One narrower than its column sits at its `align`.
    */
-  function sizedMedia(
+  function applyMediaSize(
     element: HTMLElement,
     parent: 'row' | 'column' | 'stack',
     asked: Size | undefined,
@@ -237,7 +254,7 @@ export function drawComponents(
     align?: 'start' | 'center' | 'end',
   ): void {
     const width = asked === 'fit' ? own : (asked ?? 'fill');
-    sized(element, parent, width);
+    applySize(element, parent, width);
     if (width === 'fill') {
       if (parent === 'stack') {
         element.style.width = '100%';
@@ -245,6 +262,62 @@ export function drawComponents(
     } else if (align && parent === 'column') {
       element.style.alignSelf = FLEX[align]!;
     }
+  }
+
+  /**
+   * A row of nothing but buttons stacks them when one's words don't fit on a line: each as
+   * wide as the row, the primary first, for the keyboard and screen readers too
+   * (correction 24).
+   */
+  function stackWhenTight(row: HTMLElement, components: Button[], gap: number): void {
+    const buttons = [...row.children] as HTMLElement[];
+    const isPrimary = (button: HTMLElement) =>
+      (components[buttons.indexOf(button)]!.variant ?? 'primary') === 'primary';
+    const primaryFirst = [
+      ...buttons.filter(isPrimary),
+      ...buttons.filter((button) => !isPrimary(button)),
+    ];
+    const { alignItems, width, height } = row.style;
+    const flexes = buttons.map(({ style }) => style.flex);
+    let stacked = false;
+    const lay = (stack: boolean) => {
+      Object.assign(row.style, {
+        flexDirection: stack ? 'column' : 'row',
+        alignItems: stack ? 'stretch' : alignItems,
+        // One as wide as its buttons takes the width there is.
+        width: stack && width === 'max-content' ? '100%' : width,
+        height: stack ? '' : height,
+      });
+      (stack ? primaryFirst : buttons).forEach((button, index) => {
+        Object.assign(button.style, {
+          flex: stack ? '0 0 auto' : flexes[index],
+          whiteSpace: stack ? 'normal' : 'nowrap',
+          marginInlineStart: !stack && index ? `${gap}px` : '',
+          marginTop: stack && index ? `${gap}px` : '',
+        });
+      });
+    };
+    onWidthChange(
+      row,
+      () => {
+        lay(false);
+        const given = buttons.map((button) => button.offsetWidth);
+        // Each as wide as its words need.
+        buttons.forEach(({ style }) => (style.flex = '0 0 auto'));
+        const stack = buttons.some((button, i) => button.offsetWidth > given[i]! + 1);
+        lay(stack);
+        if (stack !== stacked) {
+          stacked = stack;
+          // Moving a focused button takes its focus.
+          const { activeElement } = row.getRootNode() as ShadowRoot;
+          row.append(...(stack ? primaryFirst : buttons));
+          if (row.contains(activeElement)) {
+            focusWithoutScrolling(activeElement as HTMLElement);
+          }
+        }
+      },
+      stops,
+    );
   }
 
   /** A container's background, border, padding, shadow and opacity. */
@@ -259,7 +332,7 @@ export function drawComponents(
 
   /** Words styled as the component asks (clauses 6.4, 6.7, 6.8): only what it sets. */
   function textStyle(component: TextStyle): Style {
-    return given({
+    return withoutUndefined({
       color: color(component.textColor),
       'font-family': component.fontFamily ? font(component.fontFamily) : undefined,
       'font-size': component.fontSize ? scale(component.fontSize) : undefined,
@@ -289,7 +362,7 @@ export function drawComponents(
           overflow: component.borderRadius ? 'hidden' : undefined,
           ...boxStyle(component),
         });
-        sized(element, parent, component.width ?? 'fill', component.height);
+        applySize(element, parent, component.width ?? 'fill', component.height);
         component.children.forEach((child, index) => {
           const drawn = draw(child, component.type);
           // Flexbox gap needs Chrome 84, so the space goes before each child but the first.
@@ -298,6 +371,22 @@ export function drawComponents(
               component.type === 'row' ? 'margin-inline-start' : 'margin-top',
               `${component.gap}px`,
             );
+          }
+          // A link's words line up with the text around it: the room at its side, which
+          // can be tapped too, reaches past them into the column's padding (correction 24).
+          if (component.type === 'column' && isPlainLink(child)) {
+            const { align, padding = 0 } = component;
+            if (align !== 'center') {
+              const end = align === 'end';
+              const side = Array.isArray(padding) ? padding[end ? 1 : 3]! : padding;
+              // Less than the padding, which leaves room for the focus ring.
+              const room = Math.max(0, Math.min(side - 5, 16));
+              const edge = end ? 'inline-end' : 'inline-start';
+              drawn.style.setProperty(`margin-${edge}`, `-${room}px`);
+              drawn.style.setProperty(`padding-${edge}`, `${room}px`);
+              drawn.style.textAlign = end ? 'end' : 'start';
+              drawn.style.maxWidth = `calc(100% + ${room}px)`;
+            }
           }
           element.append(drawn);
           // A scrolling row's children keep their own widths (correction 20).
@@ -314,9 +403,11 @@ export function drawComponents(
         });
         if (component.scrollable) {
           element.style.overflowX = 'auto';
+        } else if (component.type === 'row' && component.children.every(isButton)) {
+          stackWhenTight(element, component.children, component.gap ?? 0);
         }
         if (component.actions) {
-          activatable(element, component.id!, component.actions);
+          makeActivatable(element, component.id!, component.actions);
           element.setAttribute('aria-label', component.label!);
         }
         return element;
@@ -328,10 +419,12 @@ export function drawComponents(
           overflow: 'hidden',
           ...boxStyle(component),
         });
-        sized(element, parent, 'fill');
+        applySize(element, parent, 'fill');
         component.children.forEach((child, index) => {
           const drawn = draw(child, 'stack');
           drawn.style.gridArea = '1/1';
+          // Each over the ones before it: a picture is positioned, so the rest must be too.
+          drawn.style.position = drawn.style.position || 'relative';
           if (index > 0) {
             drawn.style.justifySelf = inline;
             drawn.style.alignSelf = block;
@@ -376,7 +469,7 @@ export function drawComponents(
           }
         }
         // In a row, text is as wide as its words; in a column, as wide as the column.
-        sized(element, parent, parent === 'row' ? 'fit' : 'fill');
+        applySize(element, parent, parent === 'row' ? 'fit' : 'fill');
         if (parent === 'row') {
           // Text gives way long before its neighbours do, but never below its longest
           // word: a button beside it shortens its label instead (correction 20).
@@ -396,7 +489,7 @@ export function drawComponents(
           background: 'var(--k-text-8)',
           ...effectStyle(component),
         });
-        sizedMedia(
+        applyMediaSize(
           element,
           parent,
           component.displayWidth,
@@ -424,7 +517,7 @@ export function drawComponents(
           'img',
           {
             position: 'absolute',
-            ...COVER,
+            ...COVER_STYLE,
             'object-fit': component.displayHeight ? (component.fit ?? 'cover') : 'fill',
           },
           { src: component.src, alt: component.alt ?? '' },
@@ -453,7 +546,7 @@ export function drawComponents(
               element.style.background = 'var(--k-accent-12)';
               const alt = h('p', {
                 position: 'absolute',
-                ...COVER,
+                ...COVER_STYLE,
                 display: 'flex',
                 'align-items': 'center',
                 'justify-content': 'center',
@@ -473,7 +566,7 @@ export function drawComponents(
         picture.append(image);
         element.append(picture);
         if (component.actions) {
-          activatable(element, component.id!, component.actions);
+          makeActivatable(element, component.id!, component.actions);
           element.setAttribute('aria-label', component.alt ?? '');
         }
         return element;
@@ -489,7 +582,7 @@ export function drawComponents(
               ? 'var(--k-text-50)'
               : 'var(--k-divider,var(--k-text-15))'),
         });
-        sizedMedia(element, parent, component.width, 'fill', component.align);
+        applyMediaSize(element, parent, component.width, 'fill', component.align);
         return element;
       }
       case 'list': {
@@ -508,7 +601,7 @@ export function drawComponents(
           entry.textContent = item;
           element.append(entry);
         });
-        sized(element, parent, parent === 'row' ? 'fit' : 'fill');
+        applySize(element, parent, parent === 'row' ? 'fit' : 'fill');
         return element;
       }
       case 'countdown':
@@ -542,7 +635,7 @@ export function drawComponents(
             background: full ? (color(component.fullColor) ?? filled) : filled,
           }),
         );
-        sized(track, parent, 'fill');
+        applySize(track, parent, 'fill');
         return track;
       }
       case 'tabs': {
@@ -554,11 +647,11 @@ export function drawComponents(
             display: 'flex',
             padding: '3px',
             'border-radius': '10px',
-            background: SOFT,
+            background: ACCENT_SOFT_COLOR,
           },
           { role: 'tablist' },
         );
-        const ids = component.tabs.map(() => `k-tab-${++tabLists}`);
+        const ids = component.tabs.map(() => `k-tab-${++tabListCount}`);
         const panels = component.tabs.map(({ children }, index) => {
           const panel = h(
             'div',
@@ -612,7 +705,7 @@ export function drawComponents(
           }
         });
         const { key } = component;
-        let shown = tabShown(component, handlers.entry(key));
+        let shown = shownTabIndex(component, handlers.entry(key));
         const show = (index: number, focus: boolean) => {
           if (index !== shown) {
             handlers.keep(key, [index]);
@@ -636,7 +729,7 @@ export function drawComponents(
         show(shown, false);
         list.append(...tabs);
         element.append(list, ...panels);
-        sized(element, parent, 'fill');
+        applySize(element, parent, 'fill');
         return element;
       }
       case 'spacer': {
@@ -655,9 +748,9 @@ export function drawComponents(
           {
             'min-height': '48px',
             'min-width': '48px',
-            // Room above and below for words that wrap at a large text size. A link has
-            // none at its sides, so its words line up with the text.
-            padding: variant === 'link' ? '6px 0' : '6px 16px',
+            // Room above and below for words that wrap at a large text size. A link in a
+            // row has none at its sides, so its words line up with the text.
+            padding: variant === 'link' && parent === 'row' ? '6px 0' : '6px 16px',
             'font-size': `${theme.baseFontSize}px`,
             'font-weight': '600',
             'line-height': '1.4',
@@ -670,7 +763,7 @@ export function drawComponents(
                 : 'var(--k-link,var(--k-accent))',
             border: variant === 'secondary' ? '1px solid var(--k-accent)' : undefined,
             // What the button sets overrides the variant's (clause 6.7).
-            ...given({ background: color(component.backgroundColor) }),
+            ...withoutUndefined({ background: color(component.backgroundColor) }),
             ...paddingStyle(component.padding),
             ...textStyle(component),
             ...effectStyle(component),
@@ -679,7 +772,7 @@ export function drawComponents(
           { type: 'button' },
         );
         element.textContent = component.text;
-        tint(
+        tintOnInteraction(
           element,
           variant === 'primary' || component.backgroundColor ? 'filled' : 'accent',
           'transparent',
@@ -689,7 +782,7 @@ export function drawComponents(
             ? ({ hover }) => (element.style.textDecorationLine = hover ? 'underline' : '')
             : undefined,
         );
-        sized(element, parent, component.width ?? 'fit');
+        applySize(element, parent, component.width ?? 'fit');
         // In a row, a fitted button keeps its label on one line. Text beside it wraps
         // first (see the text case); past that the label ends in "…".
         if (parent === 'row' && (component.width ?? 'fit') === 'fit') {
@@ -699,25 +792,25 @@ export function drawComponents(
             textOverflow: 'ellipsis',
           });
         }
-        activatable(element, component.id!, component.actions);
+        makeActivatable(element, component.id!, component.actions);
         if (component.actions.some(({ type }) => type === 'copyText')) {
           showCopied(element);
         }
         return element;
       }
       case 'html': {
-        const element = drawHtml(pen, component);
-        sized(element, parent, 'fill');
+        const element = drawHtml(drawContext, component);
+        applySize(element, parent, 'fill');
         return element;
       }
       case 'video': {
-        const element = drawVideo(pen, component);
-        sizedMedia(element, parent, component.displayWidth, component.width);
+        const element = drawVideo(drawContext, component);
+        applyMediaSize(element, parent, component.displayWidth, component.width);
         return element;
       }
       default: {
         const element = drawQuestion(component);
-        sized(element, parent, 'fill');
+        applySize(element, parent, 'fill');
         return element;
       }
     }
@@ -759,7 +852,7 @@ export function drawComponents(
         element.style.backgroundColor = pressed ? 'var(--k-accent-16)' : '';
       });
       // For a span, the report names its text component (clause 15.2).
-      activatable(element, componentId!, span.actions);
+      makeActivatable(element, componentId!, span.actions);
     }
     return element;
   }
@@ -808,7 +901,7 @@ export function drawComponents(
         'min-width': '56px',
         padding: '6px 8px',
         'text-align': 'center',
-        background: SOFT,
+        background: ACCENT_SOFT_COLOR,
         'border-radius': '10px',
       });
       cell.append(number, word);
@@ -845,7 +938,7 @@ export function drawComponents(
       clearInterval(timer);
     });
     tick();
-    sized(element, parent, parent === 'row' ? 'fit' : 'fill');
+    applySize(element, parent, parent === 'row' ? 'fit' : 'fill');
     return element;
   }
 }

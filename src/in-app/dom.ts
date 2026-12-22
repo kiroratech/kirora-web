@@ -20,7 +20,7 @@ export const SHADOWS = {
 } as const;
 
 /** A style with the properties left undefined dropped, so merged after it overrides only what it sets. */
-export function given(style: Style): Style {
+export function withoutUndefined(style: Style): Style {
   return Object.fromEntries(
     Object.entries(style).filter(([, value]) => value !== undefined),
   );
@@ -29,7 +29,7 @@ export function given(style: Style): Style {
 /** A box's own border, shadow and opacity (clause 6.2), over what it draws by default. */
 export function effectStyle(component: Effects & { borderColor?: string }): Style {
   const width = component.borderWidth ?? (component.borderColor ? 1 : undefined);
-  return given({
+  return withoutUndefined({
     border:
       width === undefined
         ? undefined
@@ -44,14 +44,14 @@ export function effectStyle(component: Effects & { borderColor?: string }): Styl
 const SYSTEM_FONT =
   'system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif';
 /** The edge of a field or an option: the theme's `border`, or the text colour at 50%. */
-export const BORDER = 'var(--k-border,var(--k-text-50))';
+export const BORDER_COLOR = 'var(--k-border,var(--k-text-50))';
 /**
  * The edge of a field, or an option's mark: the error colour while its question has a
  * problem (10.2), which sets `--k-edge`.
  */
-export const EDGE = `var(--k-edge,${BORDER})`;
+export const EDGE_COLOR = `var(--k-edge,${BORDER_COLOR})`;
 /** A chosen option's fill: the theme's `accentSoft`, or the accent at 12%. */
-export const SOFT = 'var(--k-accentSoft,var(--k-accent-12))';
+export const ACCENT_SOFT_COLOR = 'var(--k-accentSoft,var(--k-accent-12))';
 const MONOSPACE = 'ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace';
 
 export type Style = Partial<Record<string, string>>;
@@ -60,15 +60,15 @@ export type Style = Partial<Record<string, string>>;
  * What every element starts with. Styles are set on each element, never in a `<style>`
  * element, which a site's CSP without `'unsafe-inline'` in `style-src` would block.
  */
-const BASE: Style = {
+const BASE_STYLE: Style = {
   // Padding inside the width: the backdrop's 24 px keeps the modal within the viewport.
   'box-sizing': 'border-box',
   margin: '0',
   'overflow-wrap': 'break-word',
 };
 /** Fills the positioned parent: `inset` is newer than Chrome 87, so it's spelt out. */
-export const COVER: Style = { top: '0', left: '0', width: '100%', height: '100%' };
-const BUTTON: Style = {
+export const COVER_STYLE: Style = { top: '0', left: '0', width: '100%', height: '100%' };
+const BUTTON_STYLE: Style = {
   font: 'inherit',
   color: 'inherit',
   background: 'none',
@@ -84,7 +84,9 @@ export function h(
 ): HTMLElement {
   const element = document.createElement(tag);
   // The defaults first, so a style left undefined keeps its default.
-  for (const styles of tag === 'button' ? [BASE, BUTTON, style] : [BASE, style]) {
+  for (const styles of tag === 'button'
+    ? [BASE_STYLE, BUTTON_STYLE, style]
+    : [BASE_STYLE, style]) {
     for (const [name, value] of Object.entries(styles)) {
       if (value !== undefined) {
         element.style.setProperty(name, value);
@@ -234,7 +236,7 @@ export function interactive(
  * shadow (clause 6.2); an outline or a link a faint accent; an icon a faint grey. `rest`
  * is its background otherwise.
  */
-export function tint(
+export function tintOnInteraction(
   element: HTMLElement,
   kind: 'filled' | 'accent' | 'grey',
   rest = 'transparent',
@@ -265,8 +267,46 @@ export function tint(
   );
 }
 
+/**
+ * Calls `lay` with `element`'s width once it's in the page, before it's painted, and as
+ * its parent's width changes, until `stops` run. Not as its own does: what it holds may
+ * change that, such as a button's tick once it copies.
+ */
+export function onWidthChange(
+  element: HTMLElement,
+  lay: (width: number) => void,
+  stops: (() => void)[],
+): void {
+  let laid = 0;
+  let frame = 0;
+  queueMicrotask(() => {
+    const parent = element.parentElement;
+    const update = () => {
+      // Nothing to measure while it's hidden, such as in a tab not showing.
+      if (parent?.clientWidth && parent.clientWidth !== laid) {
+        lay(element.clientWidth);
+        laid = parent.clientWidth;
+      }
+    };
+    update();
+    if (parent && typeof ResizeObserver === 'function') {
+      // In a frame of its own: changing sizes inside the observer raises an error on the
+      // page.
+      const observer = new ResizeObserver(() => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(update);
+      });
+      observer.observe(parent);
+      stops.push(() => {
+        observer.disconnect();
+        cancelAnimationFrame(frame);
+      });
+    }
+  });
+}
+
 /** Seen only by assistive technology. */
-export const HIDDEN: Style = {
+export const VISUALLY_HIDDEN: Style = {
   position: 'absolute',
   width: '1px',
   height: '1px',
@@ -277,9 +317,10 @@ export const HIDDEN: Style = {
 /** How long messages and the inbox take to come in, and how. */
 export const TRANSITION_MS = 250;
 /** With less motion asked for: a short fade, and nothing moves. */
-export const CALM_MS = 150;
+export const REDUCED_MOTION_MS = 150;
 export const ENTER_EASING = 'cubic-bezier(.2,0,0,1)';
-export const calm = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches;
+export const prefersReducedMotion = (): boolean =>
+  matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export type Theme = Delivery['theme'];
 

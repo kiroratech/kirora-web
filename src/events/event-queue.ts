@@ -53,8 +53,6 @@ type PendingBatch = {
   stored: StoredEvent[];
   /** Each event's JSON, encoded as it was added, so the write reuses it. */
   jsons: string[];
-  /** Written at once as the page hid, so its locked write has nothing left to do. */
-  writtenEarly: boolean;
   /** Resolves with how many events wait once the batch is written. */
   written: Promise<number>;
 };
@@ -76,6 +74,8 @@ export class EventQueue {
   private cache: Cache = { json: null, bytes: 0, stored: [], exact: true };
   /** Events added this tick, not yet written: they're saved together, in one write. */
   private batch: PendingBatch | undefined;
+  /** Every batch not yet written, including those later adds no longer join. */
+  private readonly unwritten = new Set<PendingBatch>();
 
   /** Makes every tab's changes to the queue in turn. */
   private readonly writer: CrossTabWriter;
@@ -122,11 +122,11 @@ export class EventQueue {
     const batch: PendingBatch = {
       stored: [entry],
       jsons: [json],
-      writtenEarly: false,
       written: Promise.resolve(0),
     };
     batch.written = this.writer.exclusively(() => this.writeBatch(batch));
     this.batch = batch;
+    this.unwritten.add(batch);
     return batch.written;
   }
 
@@ -137,7 +137,7 @@ export class EventQueue {
       this.batch = undefined;
     }
     // Written already, as the page was hidden.
-    if (batch.writtenEarly) {
+    if (!this.unwritten.delete(batch)) {
       return this.read().length;
     }
     return this.append(batch.stored, batch.jsons);
@@ -159,12 +159,25 @@ export class EventQueue {
     if (waiting) {
       stored.unshift(...waiting.stored);
       jsons.unshift(...waiting.jsons);
-      waiting.writtenEarly = true;
+      this.unwritten.delete(waiting);
       this.batch = undefined;
     }
 
     // Counted like a locked write, so a tab under the lock waits to see it.
-    return this.writer.now(() => this.append(stored, jsons));
+    return this.writer.immediately(() => this.append(stored, jsons));
+  }
+
+  /**
+   * The keys in `keys` no longer waiting, read at once: cleared meanwhile, maybe by another
+   * tab as consent was withdrawn, even if it was given again since.
+   */
+  gone(keys: Set<string>): Set<string> {
+    const gone = new Set(keys);
+    const unwritten = [...this.unwritten].flatMap(({ stored }) => stored);
+    for (const { event } of [...this.read(), ...unwritten]) {
+      gone.delete(event.idempotencyKey);
+    }
+    return gone;
   }
 
   /**

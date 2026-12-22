@@ -3,7 +3,7 @@
 
 import type { Log } from '../utils/log.js';
 import { SDK_VERSION } from '../version.js';
-import { FORMAT, ID } from './delivery.js';
+import { FORMAT, ID_PATTERN } from './delivery.js';
 
 /** Kirora takes at most this many in the SDK details. */
 const MAX_PLACEMENTS = 200;
@@ -70,7 +70,7 @@ export class Placements {
     for (const element of document.querySelectorAll?.('[data-kirora-placement]') ?? []) {
       const name = (element as HTMLElement).dataset.kiroraPlacement ?? '';
       // A site may name one per product: past what Kirora takes, the rest aren't listed.
-      if (ID.test(name) && this.found.size < MAX_PLACEMENTS) {
+      if (ID_PATTERN.test(name) && this.found.size < MAX_PLACEMENTS) {
         this.found.add(name);
       }
     }

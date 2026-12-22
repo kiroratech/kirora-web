@@ -50,10 +50,10 @@ type InboxDependencies = {
  * Whether Kirora holds an entry read, or not at all (`gone`), as last heard, while calls
  * about it are unanswered.
  */
-type Confirmed = { read: boolean; gone?: boolean; at: number; unanswered: number };
+type ConfirmedState = { read: boolean; gone?: boolean; at: number; unanswered: number };
 
 /** What an entry adds to the count: 1 while it's unread and still there. */
-const unread = ({ read, gone }: { read: boolean; gone?: boolean }): number =>
+const unreadWeight = ({ read, gone }: { read: boolean; gone?: boolean }): number =>
   read || gone ? 0 : 1;
 
 export class Inbox {
@@ -75,16 +75,16 @@ export class Inbox {
    * What last set each entry, and when Kirora last gave the count: Kirora, another tab,
    * or a call here. A failed call undoes only what nothing has changed since.
    */
-  private stamp = 0;
-  private readonly told = new Map<string, number>();
+  private lastChangeId = 0;
+  private readonly changeIds = new Map<string, number>();
   /** By entry, what a refused call goes back to. */
-  private readonly confirmed = new Map<string, Confirmed>();
-  private countTold = 0;
+  private readonly confirmed = new Map<string, ConfirmedState>();
+  private countChangeId = 0;
   /** The latest change made here, and how many are still unanswered. */
   private latest = 0;
   private unanswered = 0;
   /** Read changes and deletions made while a full Connect's entries arrive. */
-  private during = new Map<string, boolean | 'deleted'>();
+  private connectChanges = new Map<string, boolean | 'deleted'>();
   /** When the full Connect whose entries are arriving began. */
   private connectedAt = 0;
   private stopped = false;
@@ -95,12 +95,12 @@ export class Inbox {
   /** The page being fetched, which a second call waits for. */
   private fetching: Promise<void> | undefined;
   /** Changes to entries not held while a page is fetched: it may hold them as they were. */
-  private notHeld = new Map<string, boolean | 'deleted'>();
+  private fetchChanges = new Map<string, boolean | 'deleted'>();
   /**
    * The latest Mark all as read, and the messages of pages that arrived since, which it
    * read too, to go back unread with it if it's refused.
    */
-  private readAll: { mine: number; held: InboxEntry[]; answered?: true } | undefined;
+  private readAll: { changeId: number; held: InboxEntry[]; answered?: true } | undefined;
   /** Marks of all as read still unanswered. */
   private readingAll = 0;
 
@@ -123,16 +123,16 @@ export class Inbox {
     }
     for (const [messageId, confirmed] of this.confirmed) {
       const entry = this.entries.get(messageId);
-      count += (entry && !entry.read ? 1 : 0) - unread(confirmed);
+      count += (entry && !entry.read ? 1 : 0) - unreadWeight(confirmed);
     }
     return Math.max(0, count);
   }
 
   /** Kirora gave the count, as of `at`. It leaves out what has expired, so that goes first. */
-  private counted(count: number, at: number): void {
+  private setCount(count: number, at: number): void {
     this.expire();
     this.count = count;
-    this.countTold = at;
+    this.countChangeId = at;
   }
 
   /**
@@ -152,7 +152,7 @@ export class Inbox {
         continue;
       }
       const confirmed = this.confirmed.get(messageId);
-      this.count = Math.max(0, this.count - unread(confirmed ?? entry));
+      this.count = Math.max(0, this.count - unreadWeight(confirmed ?? entry));
       if (confirmed) {
         confirmed.gone = true;
       }
@@ -191,13 +191,13 @@ export class Inbox {
     }
     if (data.unchanged !== true) {
       this.incoming = new Map();
-      this.during.clear();
+      this.connectChanges.clear();
       // The newest entries only: older ones are fetched again when they're wanted.
       this.nextCursor =
         typeof data.inboxNextCursor === 'string' ? data.inboxNextCursor : null;
-      this.connectedAt = ++this.stamp;
+      this.connectedAt = ++this.lastChangeId;
       if (typeof data.unreadCount === 'number') {
-        this.counted(data.unreadCount, this.stamp);
+        this.setCount(data.unreadCount, this.lastChangeId);
       }
     } else {
       this.incoming = undefined;
@@ -211,7 +211,7 @@ export class Inbox {
    */
   ready(): void {
     if (this.incoming) {
-      for (const [messageId, change] of this.during) {
+      for (const [messageId, change] of this.connectChanges) {
         const entry = this.incoming.get(messageId);
         if (change === 'deleted') {
           this.incoming.delete(messageId);
@@ -220,11 +220,11 @@ export class Inbox {
         }
       }
       for (const entry of this.incoming.values()) {
-        if (!this.during.has(entry.messageId)) {
+        if (!this.connectChanges.has(entry.messageId)) {
           this.readWithAll(entry, this.connectedAt);
         }
       }
-      this.during.clear();
+      this.connectChanges.clear();
       this.entries = this.incoming;
       this.incoming = undefined;
       this.loaded = true;
@@ -256,8 +256,8 @@ export class Inbox {
       return;
     }
     const known = this.entries.get(entry.messageId);
-    const before = known ? unread(this.confirmed.get(entry.messageId) ?? known) : 0;
-    this.confirm(entry.messageId, entry.read, ++this.stamp);
+    const before = known ? unreadWeight(this.confirmed.get(entry.messageId) ?? known) : 0;
+    this.confirm(entry.messageId, entry.read, ++this.lastChangeId);
     if (this.incoming) {
       this.incoming.set(entry.messageId, entry);
       return;
@@ -266,7 +266,7 @@ export class Inbox {
     const { unreadCount } = data;
     const given = typeof unreadCount === 'number';
     if (given) {
-      this.counted(unreadCount, this.stamp);
+      this.setCount(unreadCount, this.lastChangeId);
     }
     if (known && known.revision >= entry.revision) {
       if (given) {
@@ -275,16 +275,16 @@ export class Inbox {
       return;
     }
     if (!given) {
-      this.count += unread(entry) - before;
+      this.count += unreadWeight(entry) - before;
     }
-    this.told.set(entry.messageId, this.stamp);
+    this.changeIds.set(entry.messageId, this.lastChangeId);
     this.entries.set(entry.messageId, entry);
     this.changed();
   }
 
   /** An `inboxState` event: entries read, unread or deleted, here or on another device. */
   state(data: Record<string, unknown>): void {
-    const at = ++this.stamp;
+    const at = ++this.lastChangeId;
     const ids = Array.isArray(data.messageIds) ? data.messageIds : [];
     const change =
       data.deleted === true
@@ -300,7 +300,7 @@ export class Inbox {
       // the entry comes back, read or unread as now confirmed.
       const entry = this.entries.get(messageId);
       if (change === 'deleted' || entry || this.incoming) {
-        this.told.set(messageId, at);
+        this.changeIds.set(messageId, at);
       }
       if (change === undefined) {
         continue;
@@ -320,11 +320,11 @@ export class Inbox {
       }
       this.noteDuring(messageId, change);
       if (this.fetching && !this.entries.has(messageId)) {
-        this.notHeld.set(messageId, change);
+        this.fetchChanges.set(messageId, change);
       }
     }
     if (typeof data.unreadCount === 'number') {
-      this.counted(data.unreadCount, at);
+      this.setCount(data.unreadCount, at);
     }
     this.changed();
   }
@@ -376,7 +376,7 @@ export class Inbox {
     this.fetching ??= this.fetchPage(cursor)
       .finally(() => {
         this.fetching = undefined;
-        this.notHeld.clear();
+        this.fetchChanges.clear();
       })
       .then((added) => {
         if (added) {
@@ -388,7 +388,7 @@ export class Inbox {
 
   /** Answers whether the page was added: not when a Connect replaced the list. */
   private async fetchPage(cursor: string): Promise<boolean> {
-    const asked = this.stamp;
+    const asked = this.lastChangeId;
     let next: unknown = null;
     const page = await this.deps.api.request<unknown[]>(
       'GET',
@@ -410,7 +410,7 @@ export class Inbox {
     for (const data of Array.isArray(page) ? page : []) {
       const raw = Object(data) as Record<string, unknown>;
       const entry = checkInboxEntry(raw.delivery, raw.read, raw.deletable);
-      const change = entry && this.notHeld.get(entry.messageId);
+      const change = entry && this.fetchChanges.get(entry.messageId);
       // What the stream already holds is as new as it gets.
       if (!entry || this.entries.has(entry.messageId) || change === 'deleted') {
         continue;
@@ -427,9 +427,9 @@ export class Inbox {
 
   /** `entry` is read too if a Mark all as read was made since it was asked for, at `asked`. */
   private readWithAll(entry: InboxEntry, asked: number): void {
-    if (!entry.read && this.readAll && this.readAll.mine > asked) {
+    if (!entry.read && this.readAll && this.readAll.changeId > asked) {
       if (!this.readAll.answered) {
-        this.claim([entry], this.readAll.mine);
+        this.claim([entry], this.readAll.changeId);
         this.readAll.held.push(entry);
       }
       entry.read = true;
@@ -438,11 +438,11 @@ export class Inbox {
 
   /** What another tab, or this one before a reload, held. */
   restore(snapshot: InboxSnapshot): void {
-    this.countTold = ++this.stamp;
+    this.countChangeId = ++this.lastChangeId;
     this.entries = new Map(snapshot.entries.map((entry) => [entry.messageId, entry]));
     this.count = snapshot.unreadCount;
     this.entries.forEach(({ messageId, read }) =>
-      this.confirm(messageId, read, this.stamp),
+      this.confirm(messageId, read, this.lastChangeId),
     );
     this.confirmed.forEach(
       (held, messageId) => (held.gone = !this.entries.has(messageId)),
@@ -468,8 +468,8 @@ export class Inbox {
       return;
     }
     const changed = entry.read !== read;
-    const mine = ++this.stamp;
-    const answered = this.claim([entry], mine);
+    const changeId = ++this.lastChangeId;
+    const answered = this.claim([entry], changeId);
     if (changed) {
       entry.read = read;
       this.noteDuring(messageId, read);
@@ -483,11 +483,11 @@ export class Inbox {
       this.reported.add(messageId);
     }
     await this.change(
-      mine,
+      changeId,
       () => this.call('PUT', `/inbox/${encodeURIComponent(messageId)}/read`, { read }),
-      () => this.undo([messageId], mine),
+      () => this.undo([messageId], changeId),
       () => {
-        if (this.confirm(messageId, read, mine)) {
+        if (this.confirm(messageId, read, changeId)) {
           this.count += read ? -1 : 1;
         }
       },
@@ -496,15 +496,15 @@ export class Inbox {
   }
 
   /**
-   * Notes the call `mine` as the latest about `entries`, even one asking for what they
+   * Notes the call `changeId` as the latest about `entries`, even one asking for what they
    * already show, and what they go back to if it's refused. Answers what to call once
    * it's answered.
    */
-  private claim(entries: InboxEntry[], mine: number): () => void {
+  private claim(entries: InboxEntry[], changeId: number): () => void {
     for (const { messageId, read } of entries) {
-      const at = this.told.get(messageId) ?? 0;
+      const at = this.changeIds.get(messageId) ?? 0;
       const confirmed = this.confirmed.get(messageId) ?? { read, at, unanswered: 0 };
-      this.told.set(messageId, mine);
+      this.changeIds.set(messageId, changeId);
       confirmed.unanswered++;
       this.confirmed.set(messageId, confirmed);
     }
@@ -534,19 +534,19 @@ export class Inbox {
   }
 
   /**
-   * Makes the change `mine` with Kirora. Its answer's count holds only if it's the latest
+   * Makes the change `changeId` with Kirora. Its answer's count holds only if it's the latest
    * change and no other is unanswered, and Kirora hasn't given one since: until then the
    * count kept here is as good. `done` notes that Kirora took it, and what that does to
    * the count; failed, it's undone, and the error thrown. `answered` runs either way, last.
    */
   private async change(
-    mine: number,
+    changeId: number,
     send: () => Promise<{ unreadCount?: number } | undefined>,
     undo: () => void,
     done: () => void,
     answered: () => void,
   ): Promise<void> {
-    this.latest = mine;
+    this.latest = changeId;
     this.unanswered++;
     let answer: { unreadCount?: number } | undefined;
     let shown: number;
@@ -563,11 +563,11 @@ export class Inbox {
     }
     if (
       typeof answer?.unreadCount === 'number' &&
-      mine === this.latest &&
+      changeId === this.latest &&
       !this.unanswered &&
-      this.countTold < mine
+      this.countChangeId < changeId
     ) {
-      this.counted(answer.unreadCount, mine);
+      this.setCount(answer.unreadCount, changeId);
     }
     if (this.unreadCount !== shown) {
       this.changed();
@@ -577,16 +577,16 @@ export class Inbox {
   /** Notes a change made while a full Connect's entries arrive, for `ready` to keep. */
   private noteDuring(messageId: string, change: boolean | 'deleted'): void {
     if (this.incoming) {
-      this.during.set(messageId, change);
+      this.connectChanges.set(messageId, change);
     }
   }
 
   /** Marks every entry read. */
   async markAllRead(): Promise<void> {
     const held = [...this.entries.values()];
-    const mine = ++this.stamp;
+    const changeId = ++this.lastChangeId;
     // Those already read here too: a call still unanswered may have made them so.
-    const answered = this.claim(held, mine);
+    const answered = this.claim(held, changeId);
     for (const entry of held) {
       if (!entry.read) {
         entry.read = true;
@@ -594,11 +594,11 @@ export class Inbox {
       }
     }
     this.readingAll++;
-    const readAll: NonNullable<Inbox['readAll']> = { mine, held };
+    const readAll: NonNullable<Inbox['readAll']> = { changeId, held };
     this.readAll = readAll;
     this.changed();
     await this.change(
-      mine,
+      changeId,
       () => this.call('POST', '/inbox/read-all'),
       () => {
         this.readingAll--;
@@ -607,18 +607,18 @@ export class Inbox {
         }
         this.undo(
           held.map(({ messageId }) => messageId),
-          mine,
+          changeId,
         );
       },
       () => {
         this.readingAll--;
         readAll.answered = true;
-        this.confirmed.forEach((_, messageId) => this.confirm(messageId, true, mine));
+        this.confirmed.forEach((_, messageId) => this.confirm(messageId, true, changeId));
         // All that's left unread, unless Kirora has counted since: what came after.
-        if (this.countTold < mine) {
+        if (this.countChangeId < changeId) {
           this.count = 0;
           this.entries.forEach((entry, messageId) => {
-            this.count += unread(this.confirmed.get(messageId) ?? entry);
+            this.count += unreadWeight(this.confirmed.get(messageId) ?? entry);
           });
         }
       },
@@ -627,17 +627,17 @@ export class Inbox {
   }
 
   /**
-   * The call `mine` about these entries failed: each goes back to what Kirora last
+   * The call `changeId` about these entries failed: each goes back to what Kirora last
    * confirmed, unless Kirora or a later call has set it since.
    */
-  private undo(messageIds: string[], mine: number): void {
+  private undo(messageIds: string[], changeId: number): void {
     for (const messageId of messageIds) {
       const confirmed = this.confirmed.get(messageId);
-      if (!confirmed || this.told.get(messageId) !== mine) {
+      if (!confirmed || this.changeIds.get(messageId) !== changeId) {
         continue;
       }
       // What a full Connect brings is what Kirora holds: nothing to keep over it.
-      this.during.delete(messageId);
+      this.connectChanges.delete(messageId);
       const entry = this.entries.get(messageId);
       if (entry) {
         entry.read = confirmed.read;
@@ -653,9 +653,9 @@ export class Inbox {
   async remove(messageId: string): Promise<void> {
     // Gone from the list at once; back if Kirora refuses, unless it changed meanwhile.
     const entry = this.entries.get(messageId);
-    const mine = ++this.stamp;
-    const toldBefore = this.told.get(messageId) ?? 0;
-    const answered = this.claim(entry ? [entry] : [], mine);
+    const changeId = ++this.lastChangeId;
+    const toldBefore = this.changeIds.get(messageId) ?? 0;
+    const answered = this.claim(entry ? [entry] : [], changeId);
     const confirmed = this.confirmed.get(messageId);
     if (entry) {
       this.noteDuring(messageId, 'deleted');
@@ -663,7 +663,7 @@ export class Inbox {
       this.changed();
     }
     await this.change(
-      mine,
+      changeId,
       () =>
         this.call('DELETE', `/inbox/${encodeURIComponent(messageId)}`).catch(
           (error: unknown) => {
@@ -680,18 +680,18 @@ export class Inbox {
         }
         if (confirmed.unanswered > 1 && confirmed.at <= toldBefore) {
           // Marked read or unread just before: that call's answer settles it.
-          this.told.set(messageId, toldBefore);
+          this.changeIds.set(messageId, toldBefore);
         } else {
           entry.read = confirmed.read;
         }
         this.entries.set(messageId, entry);
-        this.during.delete(messageId);
+        this.connectChanges.delete(messageId);
         this.changed();
       },
       () => {
         const held = this.confirmed.get(messageId);
         if (held && !held.gone) {
-          this.count -= unread(held);
+          this.count -= unreadWeight(held);
           held.gone = true;
         }
       },

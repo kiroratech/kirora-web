@@ -9,14 +9,14 @@ import { Backoff, MAX_RETRY_MS, RETRY_MS } from '../utils/backoff.js';
 import type { Inbox } from './inbox.js';
 import { checkInboxTheme, type InboxTheme } from './inbox-theme.js';
 import { InboxView } from './inbox-view.js';
-import { sessionStore } from './cleanup.js';
+import { tabStorage } from './cleanup.js';
 import { InAppReports } from './reports.js';
 import {
-  dropWanted,
-  settleWanted,
+  dropWaiting,
+  showWaiting,
   STREAM_WAIT_MS,
-  wanted,
-  type Wanted,
+  waitForMessage,
+  type WantedMessage,
 } from './wanted.js';
 import type { InAppDependencies } from './dependencies.js';
 import { Session, type SessionHooks } from './session.js';
@@ -43,9 +43,11 @@ export class InApp {
   /** The ask Kirora hasn't answered yet: a second one would make a second visitor. */
   private askingVisitor: number | undefined;
   private visitorRetry: ReturnType<typeof setTimeout> | undefined;
+  /** That retry waits as long as Kirora asked, which coming back online doesn't cut short. */
+  private visitorKiroraWait = false;
   private readonly visitorBackoff = new Backoff(RETRY_MS, MAX_RETRY_MS);
-  /** Campaigns to show on demand, asked for before a session started (see `wanted`). */
-  private wanted: Wanted[] = [];
+  /** Campaigns to show on demand, asked for before a session started (see `waitForMessage`). */
+  private wanted: WantedMessage[] = [];
 
   constructor(private readonly deps: InAppDependencies) {
     this.reports = new InAppReports(
@@ -122,7 +124,7 @@ export class InApp {
       return Promise.resolve();
     }
     if (!this.session) {
-      return wanted(this.wanted, campaignId, subject, until);
+      return waitForMessage(this.wanted, campaignId, subject, until);
     }
     // Asked for one user, and another is signed in now: nothing is asked.
     if (subject !== undefined && this.session.user.subject !== subject) {
@@ -133,7 +135,7 @@ export class InApp {
 
   /** A session started: what was asked for before it shows now. */
   private showWanted(): void {
-    settleWanted(this.wanted, this);
+    showWaiting(this.wanted, this);
   }
 
   /** What any session tells this. A visitor has no inbox to draw. */
@@ -165,7 +167,7 @@ export class InApp {
   /** `destroy()`: closes the stream and takes the message off screen, keeping reports. */
   destroy(): void {
     // Nothing will show: what waits resolves.
-    dropWanted(this.wanted);
+    dropWaiting(this.wanted);
     this.overtakeVisitor();
     this.endSession();
     this.reports.stop();
@@ -181,7 +183,7 @@ export class InApp {
   /** Online again or back on the page: reconnects and sends without waiting out a backoff. */
   retryNow(): void {
     this.session?.retryNow();
-    if (this.visitorRetry !== undefined) {
+    if (this.visitorRetry !== undefined && !this.visitorKiroraWait) {
       void this.startVisitor();
     }
     this.reports.send(true);
@@ -230,7 +232,7 @@ export class InApp {
     }
     const { namespace } = this.deps.api;
     const unavailableKey = STORAGE_KEYS.visitorsUnavailable(namespace);
-    if (sessionStore()?.getItem(unavailableKey)) {
+    if (tabStorage()?.getItem(unavailableKey)) {
       return;
     }
     const tokenKey = STORAGE_KEYS.visitorToken(namespace);
@@ -253,19 +255,18 @@ export class InApp {
       );
       if (off) {
         try {
-          sessionStore()?.setItem(unavailableKey, '1');
+          tabStorage()?.setItem(unavailableKey, '1');
         } catch {
           // Unavailable: asked again on the next page.
         }
       }
       if (again && ask === this.visitorAsks) {
-        this.visitorRetry = setTimeout(
-          () => {
-            this.visitorRetry = undefined;
-            void this.startVisitor();
-          },
-          this.visitorBackoff.failed(retryAfterOf(error)),
-        );
+        const kiroraWait = retryAfterOf(error);
+        this.visitorKiroraWait = kiroraWait > 0;
+        this.visitorRetry = setTimeout(() => {
+          this.visitorRetry = undefined;
+          void this.startVisitor();
+        }, this.visitorBackoff.nextWait(kiroraWait));
       }
       return;
     } finally {
@@ -273,7 +274,7 @@ export class InApp {
         this.askingVisitor = undefined;
       }
     }
-    this.visitorBackoff.succeeded();
+    this.visitorBackoff.reset();
     // Signed in, consent withdrawn or destroyed meanwhile: the answer is out of date.
     if (!answer || ask !== this.visitorAsks) {
       return;
@@ -366,7 +367,7 @@ function visitorIdOf(token: string): string {
 }
 /** Removes the messages a tab saved for `subject`, if they're the ones saved. */
 function forgetSaved(namespace: string, subject: string): void {
-  const store = sessionStore();
+  const store = tabStorage();
   const key = STORAGE_KEYS.inAppState(namespace);
   if (
     store &&

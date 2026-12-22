@@ -9,10 +9,10 @@ import { eventMatches, type Delivery } from './delivery.js';
  * A delivery's delay: the time counted (ms) and since when, whether its event came, and
  * whether it was displayed, after which it stays ready (clause 14.3).
  */
-type Clock = { counted: number; since?: number; triggered?: true; displayed?: true };
+type DelayClock = { counted: number; since?: number; triggered?: true; displayed?: true };
 
 export class Timing {
-  private readonly clocks = new Map<string, Clock>();
+  private readonly clocks = new Map<string, DelayClock>();
   /** The page timing was last checked on: scrolling and leaving are per page. */
   private page = '';
   /** How far down this page the customer has scrolled, in percent. */
@@ -36,7 +36,7 @@ export class Timing {
     const stored = storage ? readJson(storage, key) : undefined;
     if (stored && typeof stored === 'object') {
       for (const [id, clock] of Object.entries(
-        stored as Record<string, Partial<Clock>>,
+        stored as Record<string, Partial<DelayClock>>,
       )) {
         if (typeof clock?.counted === 'number') {
           this.clocks.set(id, {
@@ -120,9 +120,11 @@ export class Timing {
     let met = false;
     for (const delivery of waiting) {
       const { trigger } = delivery;
+      const clock = this.clocks.get(delivery.messageId);
       if (
         trigger?.event === name &&
-        !this.clocks.get(delivery.messageId)?.triggered &&
+        !clock?.triggered &&
+        !clock?.displayed &&
         eventMatches(trigger.where, properties)
       ) {
         this.clocks.set(delivery.messageId, { counted: 0, triggered: true });
@@ -151,7 +153,7 @@ export class Timing {
   /** Keeps the clocks for the next page: only ids and counts (clause 4.5). */
   save(): void {
     const now = performance.now();
-    const stored: Record<string, Clock> = {};
+    const stored: Record<string, DelayClock> = {};
     for (const [id, { counted, since, triggered, displayed }] of this.clocks) {
       stored[id] = {
         counted: counted + (since === undefined ? 0 : now - since),

@@ -17,14 +17,14 @@ import {
   anchorOf,
   checkDelivery,
   matchesPage,
-  type Checked,
+  type DeliveryCheck,
   type Delivery,
 } from './delivery.js';
 import { Display, ELEMENT_WAIT_MS } from './display.js';
 import { isNarrow } from './dom.js';
 import { Inbox, type InboxSnapshot } from './inbox.js';
 import { Timing } from './timing.js';
-import { cleanInApp, isTracking, sessionStore } from './cleanup.js';
+import { cleanInApp, isTracking, tabStorage } from './cleanup.js';
 import type { InAppReports, NewReport } from './reports.js';
 import { readEvents, type StreamEvent } from './sse.js';
 import { STREAM_WAIT_MS } from './wanted.js';
@@ -49,13 +49,13 @@ const QUIET_MS = 45_000;
  * Whether `delivery` may show here now: its page rules match the page (clause 4.4), and a
  * push primer only where the browser hasn't asked for push permission yet (clause 4.6).
  */
-const onThisPage = (delivery: Delivery): boolean =>
-  here(delivery.pageRules) &&
+const mayShowHere = (delivery: Delivery): boolean =>
+  matchesThisPage(delivery.pageRules) &&
   (!delivery.pushPrimer ||
     (typeof Notification !== 'undefined' && Notification.permission === 'default'));
 
 /** Whether this page is one `rules` name. */
-function here(rules: Delivery['pageRules']): boolean {
+function matchesThisPage(rules: Delivery['pageRules']): boolean {
   return matchesPage(rules, location.pathname, location.search, location.hostname);
 }
 
@@ -94,7 +94,7 @@ type TabMessage = TabNews & { subject: string };
 type Connected = Extract<TabNews, { type: 'connected' }>;
 
 /** A delivery waiting to be shown. */
-type Held = {
+type HeldDelivery = {
   delivery: Delivery;
   /** As received, to pass on to other tabs. */
   raw: string;
@@ -139,20 +139,20 @@ export type SessionHooks = {
 /** One user's in-app messages in this tab. */
 export class Session {
   private readonly ended = new AbortController();
-  private readonly held = new Map<string, Held>();
+  private readonly held = new Map<string, HeldDelivery>();
   private received = 0;
   private channel: BroadcastChannel | undefined;
   private leader = false;
   private streamId: string | undefined;
-  /** Kirora's time has been heard, so `offset` can be trusted. */
+  /** Kirora's time has been heard, so `clockOffset` can be trusted. */
   private clockKnown = false;
   /** Kirora's clock less this device's, from its latest answer (clause 3.2). */
-  private offset = 0;
+  private clockOffset = 0;
   private stateVersion: number | undefined;
-  /** A save and evaluate are due (see `changedSoon`). */
-  private changing = false;
+  /** A save and evaluate are due (see `updateSoon`). */
+  private updateDue = false;
   /** A save is due (see `inboxChanged`). */
-  private saving = false;
+  private saveDue = false;
   /** Set by `InApp.setPaused`. */
   paused = false;
   /** The stream stopped for good: a token failed, or Kirora refused this SDK. */
@@ -224,7 +224,7 @@ export class Session {
     this.snoozedKey = STORAGE_KEYS.inAppSnoozed(namespace);
     this.stateKey =
       STORAGE_KEYS[user.visitor ? 'inAppVisitorState' : 'inAppState'](namespace);
-    this.timing = new Timing(sessionStore(), STORAGE_KEYS.inAppTiming(namespace), () =>
+    this.timing = new Timing(tabStorage(), STORAGE_KEYS.inAppTiming(namespace), () =>
       this.evaluate(),
     );
     this.inbox = new Inbox({
@@ -241,7 +241,7 @@ export class Session {
       report: (report) => this.report(report, undefined),
       log: deps.log,
       changed: () => this.inboxChanged(),
-      now: () => (this.clockKnown ? Date.now() + this.offset : undefined),
+      now: () => (this.clockKnown ? Date.now() + this.clockOffset : undefined),
       retry: () => {
         // The tab that holds the stream connects for them all.
         this.post({ type: 'retry' });
@@ -283,7 +283,7 @@ export class Session {
       this.onTabMessage(event.data);
     this.inboxAsked = true;
     this.post({ type: 'hello' });
-    this.lead = () => {
+    this.waitToLead = () => {
       locks
         .request(
           `kirora-in-app:${namespace}:${user.subject}`,
@@ -299,11 +299,11 @@ export class Session {
           }
         });
     };
-    this.lead();
+    this.waitToLead();
   }
 
   /** Waits to hold the stream for this user, with the other tabs. */
-  private lead: (() => void) | undefined;
+  private waitToLead: (() => void) | undefined;
 
   /** Stops this session: the stream closes and the message on screen goes. */
   end(): void {
@@ -393,7 +393,7 @@ export class Session {
   }
 
   /** The step `delivery` shows next: where it was left, or its first. */
-  private stepOf({ messageId, steps }: Delivery): string {
+  private nextStepId({ messageId, steps }: Delivery): string {
     const resume = this.resumes.get(messageId);
     return resume?.path?.[resume.path.length - 1] ?? steps[0]!.id;
   }
@@ -402,14 +402,14 @@ export class Session {
    * Whether `delivery` may show here now, on step `stepId`: on one of the step's own
    * pages if it has them, otherwise the message's; on demand, wherever the page is.
    */
-  private fits(delivery: Delivery, stepId = this.stepOf(delivery)): boolean {
+  private fitsPage(delivery: Delivery, stepId = this.nextStepId(delivery)): boolean {
     if (this.resumes.get(delivery.messageId)?.ended) {
       return false;
     }
     const pages = delivery.steps.find(({ id }) => id === stepId)?.pageRules;
     return pages
-      ? here({ ...pages, domains: delivery.pageRules?.domains })
-      : this.onDemand.has(delivery.messageId) || onThisPage(delivery);
+      ? matchesThisPage({ ...pages, domains: delivery.pageRules?.domains })
+      : this.onDemand.has(delivery.messageId) || mayShowHere(delivery);
   }
 
   eventTracked(name: string, properties: Record<string, unknown>): void {
@@ -425,7 +425,7 @@ export class Session {
    * so an unchanged reconnect needs nothing sent again. Closed and expired ones are left.
    */
   private restore(): void {
-    const store = sessionStore();
+    const store = tabStorage();
     const saved = (store && readJson(store, this.stateKey)) as {
       subject?: string;
       stateVersion?: number;
@@ -473,7 +473,7 @@ export class Session {
       return;
     }
     try {
-      sessionStore()?.setItem(
+      tabStorage()?.setItem(
         this.stateKey,
         JSON.stringify({
           subject: this.user.subject,
@@ -494,10 +494,10 @@ export class Session {
     if (this.isEnded) {
       return;
     }
-    if (!this.saving) {
-      this.saving = true;
+    if (!this.saveDue) {
+      this.saveDue = true;
       queueMicrotask(() => {
-        this.saving = false;
+        this.saveDue = false;
         this.save();
       });
     }
@@ -575,7 +575,7 @@ export class Session {
           this.post({
             type: 'connected',
             streamId: this.streamId,
-            serverTime: Date.now() + this.offset,
+            serverTime: Date.now() + this.clockOffset,
           });
           this.share();
         } else if (this.leader && this.inbox.downSince !== undefined) {
@@ -741,7 +741,7 @@ export class Session {
         if (this.isEnded) {
           break;
         }
-        if (!this.keepTrying(error, user)) {
+        if (!this.handleStreamError(error, user)) {
           this.stopped = true;
           this.disconnected();
           // Nothing shows without a stream: what waits for one gives up.
@@ -760,7 +760,7 @@ export class Session {
         // Only a stream that stayed up counts as working: one a proxy drops as soon as
         // it opens still waits longer each time.
         if (connectedAt !== undefined && Date.now() - connectedAt >= STABLE_STREAM_MS) {
-          backoff.succeeded();
+          backoff.reset();
         }
       }
       if (this.isEnded) {
@@ -768,8 +768,8 @@ export class Session {
       }
       // Nothing for this visitor here yet: connect again on the next page, not before.
       // Meanwhile another tab, on a page of its own, may take the stream.
-      if (this.pendingHref !== undefined && this.lead) {
-        const lead = this.lead;
+      if (this.pendingHref !== undefined && this.waitToLead) {
+        const lead = this.waitToLead;
         this.reconnectOnPage = () => {
           this.reconnectOnPage = undefined;
           if (!this.isEnded) {
@@ -790,7 +790,8 @@ export class Session {
         continue;
       }
       this.disconnected();
-      const wait = asked === undefined ? backoff.failed() : Math.min(asked, MAX_TIMER_MS);
+      const wait =
+        asked === undefined ? backoff.nextWait() : Math.min(asked, MAX_TIMER_MS);
       this.kiroraWait = asked !== undefined;
       // Ended early by end(), or by coming back online.
       await new Promise<void>((resolve) => {
@@ -806,7 +807,7 @@ export class Session {
   }
 
   /** Whether to connect again after `error`, as `user`; tells the app of a failed token. */
-  private keepTrying(error: unknown, user: SignedInUser): boolean {
+  private handleStreamError(error: unknown, user: SignedInUser): boolean {
     const { identity, log } = this.deps;
     if (isUserTokenError(error)) {
       // The app's token route failed this time: asked again later, as events are.
@@ -822,7 +823,7 @@ export class Session {
     } else if (isTurnedOff(error)) {
       // Turned off for the workspace: not asked again in this browser session.
       try {
-        sessionStore()?.setItem(STORAGE_KEYS.inAppDisabled(this.deps.api.namespace), '1');
+        tabStorage()?.setItem(STORAGE_KEYS.inAppDisabled(this.deps.api.namespace), '1');
       } catch {
         // Unavailable: asked again at the next sign-in.
       }
@@ -930,7 +931,7 @@ export class Session {
   /** Kirora's time (epoch ms), from its latest answer: sets the clock offset (3.2). */
   private syncClock(serverTime: number): void {
     if (!Number.isNaN(serverTime)) {
-      this.offset = serverTime - Date.now();
+      this.clockOffset = serverTime - Date.now();
       this.clockKnown = true;
     }
   }
@@ -955,25 +956,28 @@ export class Session {
       'debug',
       `In-app message ${checked.delivery.messageId} received; page ${document.visibilityState}`,
     );
-    this.changedSoon();
+    this.updateSoon();
     return true;
   }
 
   /** Saves and evaluates once for messages that arrive together, rather than each. */
-  private changedSoon(): void {
-    if (this.changing) {
+  private updateSoon(): void {
+    if (this.updateDue) {
       return;
     }
-    this.changing = true;
+    this.updateDue = true;
     queueMicrotask(() => {
-      this.changing = false;
+      this.updateDue = false;
       this.save();
       this.evaluate();
     });
   }
 
   /** Reports a delivery that can't be shown, if its identifiers can be read. */
-  private reportRejected(raw: unknown, checked: Exclude<Checked, { kind: 'ok' }>): void {
+  private reportRejected(
+    raw: unknown,
+    checked: Exclude<DeliveryCheck, { kind: 'ok' }>,
+  ): void {
     const json = (typeof raw === 'string' ? parseObject(raw) : raw) as Record<
       string,
       unknown
@@ -1048,9 +1052,10 @@ export class Session {
     // went, or was swapped for another, goes back too.
     for (const shown of this.shown.values()) {
       const { delivery, stepId } = shown;
-      const onPage = this.fits(delivery, stepId);
+      const onPage = this.fitsPage(delivery, stepId);
       const anchor = anchorOf(delivery, stepId);
       if (
+        !shown.finishing &&
         (!onPage || (anchor !== shown.anchor && !shown.waiting)) &&
         !(shown.entered && placeOf(delivery) === 'interrupting')
       ) {
@@ -1067,7 +1072,7 @@ export class Session {
     const now = Date.now();
     let closed: Record<string, number> | undefined;
     let snoozed: Record<string, number> | undefined;
-    const ready: Held[] = [];
+    const ready: HeldDelivery[] = [];
     let wakeAt = Infinity;
     let expired = false;
     for (const [id, held] of this.held) {
@@ -1077,7 +1082,7 @@ export class Session {
         continue;
       }
       // Only once Kirora's clock is known: this device's may be ahead.
-      if (this.clockKnown && delivery.expiresAt <= now + this.offset) {
+      if (this.clockKnown && delivery.expiresAt <= now + this.clockOffset) {
         this.drop(id);
         expired = true;
         // Never shown: the stream's tab reports it, naming a placement or element that
@@ -1100,15 +1105,15 @@ export class Session {
       }
       // Woken at its expiry, to report it even if nothing else happens on the page.
       if (this.clockKnown) {
-        wakeAt = Math.min(wakeAt, delivery.expiresAt - this.offset);
+        wakeAt = Math.min(wakeAt, delivery.expiresAt - this.clockOffset);
       }
       if (id in (closed ??= this.readClosed())) {
         continue;
       }
       // Timing counts even while paused, waiting on Kirora (clauses 4.5 and 14.9), or
       // waiting for its placement or element.
-      const stepId = this.stepOf(delivery);
-      const fits = this.fits(delivery, stepId);
+      const stepId = this.nextStepId(delivery);
+      const fits = this.fitsPage(delivery, stepId);
       const readyIn = this.onDemand.has(id) ? 0 : this.timing.readyIn(delivery, fits);
       // Its placement or element must be on the page (clause 14.3); the watcher looks
       // again when the page changes.
@@ -1160,7 +1165,8 @@ export class Session {
       return;
     }
     // What the customer asked for goes before anything else waiting (correction 16).
-    const asked = ({ delivery }: Held) => Number(this.onDemand.has(delivery.messageId));
+    const asked = ({ delivery }: HeldDelivery) =>
+      Number(this.onDemand.has(delivery.messageId));
     ready.sort(
       (a, b) =>
         asked(b) - asked(a) ||
@@ -1178,7 +1184,7 @@ export class Session {
   }
 
   /** Confirms and shows `held` in `place`, then frees the place. */
-  private confirmIn(place: string, held: Held): void {
+  private confirmIn(place: string, held: HeldDelivery): void {
     const done = () => {
       this.busy.delete(place);
       this.evaluate();
@@ -1206,7 +1212,7 @@ export class Session {
   }
 
   /** Confirms `held` and does what Kirora answers. Resolves once it's settled or closed. */
-  private async confirmAndShow(place: string, held: Held): Promise<void> {
+  private async confirmAndShow(place: string, held: HeldDelivery): Promise<void> {
     const { delivery } = held;
     let answer: ConfirmAnswer | undefined;
     try {
@@ -1233,7 +1239,7 @@ export class Session {
         'In-app message could not be confirmed; trying again later',
         error,
       );
-      held.notBefore = Date.now() + held.backoff.failed(retryAfterOf(error));
+      held.notBefore = Date.now() + held.backoff.nextWait(retryAfterOf(error));
       return;
     }
     // Ended, or a newer revision arrived meanwhile: that one is confirmed next instead.
@@ -1242,7 +1248,7 @@ export class Session {
     }
     // An answer without a decision is a failed Confirm too.
     if (!answer) {
-      held.notBefore = Date.now() + held.backoff.failed();
+      held.notBefore = Date.now() + held.backoff.nextWait();
       return;
     }
     this.syncClock(Date.parse(answer.serverTime ?? ''));
@@ -1269,7 +1275,7 @@ export class Session {
         // Kirora's time, read against Kirora's clock.
         held.notBefore = Number.isNaN(retryAt)
           ? Date.now() + RETRY_MS
-          : retryAt - this.offset;
+          : retryAt - this.clockOffset;
         return;
       }
       default:
@@ -1283,8 +1289,8 @@ export class Session {
     // Checked again just before drawing: the page may have changed (clause 14.3).
     if (
       isPageHidden() ||
-      !this.fits(shown) ||
-      anchorOf(shown, this.stepOf(shown)) === null
+      !this.fitsPage(shown) ||
+      anchorOf(shown, this.nextStepId(shown)) === null
     ) {
       // Back to waiting, for the next page or the page's return.
       held.notBefore = Date.now() + RETRY_MS;
@@ -1302,7 +1308,7 @@ export class Session {
     try {
       const snoozedFor = await this.show(shown);
       // Confirmed and drawn: the waits between failed tries start again from the shortest.
-      held.backoff.succeeded();
+      held.backoff.reset();
       // Snoozed: Kirora is asked again once it's over, and answers when it shows.
       if (snoozedFor) {
         this.snooze(delivery.messageId, Date.now() + snoozedFor);
@@ -1311,7 +1317,7 @@ export class Session {
       // Not drawn: tried again later rather than at once, and later each time, so a page
       // that breaks drawing doesn't keep confirming.
       this.deps.log('error', 'In-app message could not be drawn', error);
-      held.notBefore = Date.now() + held.backoff.failed();
+      held.notBefore = Date.now() + held.backoff.nextWait();
     } finally {
       if (revisedPlace !== place) {
         this.busy.delete(revisedPlace);
@@ -1333,13 +1339,13 @@ export class Session {
         deps: this.deps,
         report: (report, own) => this.report(report, delivery.dispatchId, own),
         storeReports: () => this.reports.storeNow(),
-        expiresIn: delivery.expiresAt - (Date.now() + this.offset),
+        expiresIn: delivery.expiresAt - (Date.now() + this.clockOffset),
         displayedBefore:
           this.redrawn.delete(delivery.messageId) ||
           (oncePerVisit && this.displayedThisSession().includes(delivery.messageId)),
         noteDisplayed: () => {
           try {
-            sessionStore()?.setItem(
+            tabStorage()?.setItem(
               STORAGE_KEYS.inAppDisplayed(this.deps.api.namespace),
               JSON.stringify([...this.displayedThisSession(), delivery.messageId]),
             );
@@ -1355,7 +1361,7 @@ export class Session {
           resolve(snoozedFor);
         },
         resume: this.resumes.get(delivery.messageId),
-        fits: (stepId) => this.fits(delivery, stepId),
+        fits: (stepId) => this.fitsPage(delivery, stepId),
         keep: (resume) => {
           this.resumes.set(delivery.messageId, resume);
           this.save();
@@ -1374,7 +1380,7 @@ export class Session {
 
   /** Messages reported displayed this session (clause 15.2). */
   private displayedThisSession(): string[] {
-    const store = sessionStore();
+    const store = tabStorage();
     const ids =
       store && readJson(store, STORAGE_KEYS.inAppDisplayed(this.deps.api.namespace));
     return Array.isArray(ids) ? (ids as string[]) : [];
@@ -1410,7 +1416,7 @@ export class Session {
 
   /** Closed deliveries that haven't expired, by id. */
   private readClosed(): Record<string, number> {
-    return this.readTimes(this.closedKey, Date.now() + this.offset);
+    return this.readTimes(this.closedKey, Date.now() + this.clockOffset);
   }
 
   /**

@@ -5,7 +5,7 @@ import type { Identity } from '../identity/identity.js';
 import { type KeyValueStorage } from '../storage/device-storage.js';
 import type { EventProperties, InAppAction, InAppSignal } from '../types.js';
 import type { Log } from '../utils/log.js';
-import { type Allowed } from './delivery.js';
+import { type AllowedFeatures } from './delivery.js';
 
 export type InAppDependencies = {
   /** Site storage: the visitor's token, shared across the site's subdomains. */
@@ -19,7 +19,7 @@ export type InAppDependencies = {
   /** Whether tracking consent allows reports of what the customer saw or did now. */
   trackingAllowed: () => boolean;
   /** What the site allows a message to use. */
-  allowed: Allowed;
+  allowed: AllowedFeatures;
   /**
    * Asks for push permission, if not yet asked, then records marketing consent if asked to
    * and granted (clause 9.7). Resolves once the prompt closes; never rejects.

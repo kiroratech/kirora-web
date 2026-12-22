@@ -6,16 +6,17 @@ import { MAX_TIMER_MS } from '../utils/timeout.js';
 import { uuid } from '../utils/uuid.js';
 import {
   anchorOf,
-  holds,
+  conditionHolds,
   htmlAction,
   questionsIn,
   type Action,
   type Delivery,
   type Question,
+  type Step,
 } from './delivery.js';
 import type { InAppDependencies } from './dependencies.js';
-import { outcomeOf, problemOf, within, type Answer, type Entry } from './questions.js';
-import { mayOpen } from './links.js';
+import { outcomeOf, problemOf, truncate, type Answer, type Entry } from './questions.js';
+import { mayOpen, withParameters } from './links.js';
 import { drawMessage } from './renderer.js';
 import type { NewReport, Report } from './reports.js';
 
@@ -76,7 +77,7 @@ export class Display {
   private readonly displayId: string;
   /** The steps the customer has taken, ending with the current one (clause 9.3). */
   private readonly path: string[];
-  /** What the customer entered, by question: kept to draw a control again (10.1). */
+  /** What the customer entered, by question's key: kept to draw a control again (10.1). */
   private readonly entries: Map<string, Entry>;
   /** The customer has entered something: the message no longer closes by itself. */
   entered = false;
@@ -87,9 +88,15 @@ export class Display {
   anchor: HTMLElement | null | undefined;
   /** Waiting for a tour step's element (correction 17). */
   private elementTimer: ReturnType<typeof setInterval> | undefined;
+  /** The current step is up: not while it waits for its element, or for its page. */
+  private stepShown = true;
   /** Waiting for a tour step's element: its old one may go meanwhile. */
   get waiting(): boolean {
     return this.elementTimer !== undefined;
+  }
+  /** Its next step is on another page, but a push prompt holds actions still to run. */
+  get finishing(): boolean {
+    return !this.stepShown && !this.waiting && this.prompts > 0;
   }
   /** Steps at the start of the path the customer can't go back to, after submit (9.4). */
   private locked: number;
@@ -101,7 +108,7 @@ export class Display {
   /** At least half of it is in view (clause 15.2). */
   private inView = false;
   /** The video events reported, so each is reported once a display. */
-  private readonly videoSaid = new Set<string>();
+  private readonly videoEvents = new Set<string>();
   /** On screen: drawn, and its html documents loaded, if it has any (clause 17.4). */
   private revealed = false;
   private displayedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -111,12 +118,18 @@ export class Display {
   /** `track` actions custom HTML asked for in this display. */
   private htmlTracks = 0;
 
-  /** autoDismiss time left (ms), and since when it has been counting down. */
-  private autoLeft: number | undefined;
-  private autoSince: number | undefined;
+  /**
+   * autoDismiss time left (ms), the display's and the current step's own, which goes
+   * first (correction 25); and since when one has been counting down.
+   */
+  private displayTimeLeft: number | undefined;
+  private stepTimeLeft: number | undefined;
+  private countingSince: number | undefined;
   private autoTimer: ReturnType<typeof setTimeout> | undefined;
   /** The pointer or focus is inside the message: autoDismiss waits (clause 5.2). */
-  private holding = false;
+  private interacting = false;
+  /** Push prompts open with actions still to run after them: autoDismiss waits (9.7). */
+  private prompts = 0;
 
   constructor(
     readonly delivery: Delivery,
@@ -130,21 +143,28 @@ export class Display {
     this.locked = left?.locked ?? 0;
     this.completed = left?.completed ?? false;
     this.entries = new Map(Object.entries(left?.entries ?? {}));
+    // A tab looked at (`#tabs`) isn't something entered.
+    this.entered = [...this.entries.keys()].some((key) => !key.startsWith('#'));
     this.displayed = hooks.displayedBefore || Boolean(left);
-    this.autoLeft = delivery.display.autoDismiss;
+    this.displayTimeLeft = delivery.display.autoDismiss;
+    this.stepTimeLeft = this.stepOf(this.stepId)?.autoDismiss;
     this.anchor = anchorOf(delivery, this.stepId);
     this.drawn = drawMessage(
       delivery,
       {
         activate: (componentId, actions) => this.activate(componentId, actions),
-        entry: (questionId) => this.entries.get(questionId),
-        entered: (questionId, entry) => {
-          this.entries.set(questionId, entry);
+        entry: (key) => this.entries.get(key),
+        entered: (key, entry) => {
+          // The step just left, still on screen: its answers have gone (correction 17).
+          if (!this.stepShown) {
+            return;
+          }
+          this.entries.set(key, entry);
           this.entered = true;
           this.countDown();
         },
         // Kept with the answers, but looking at another tab isn't entering anything.
-        keep: (key, entry) => this.entries.set(key, entry),
+        keep: (key, entry) => !this.stepShown || this.entries.set(key, entry),
         ready: () => this.ready,
         close: (outside) => {
           // A tap outside doesn't lose what the customer entered (clause 14.6).
@@ -182,10 +202,10 @@ export class Display {
         video: (componentId, event) => {
           // Once a display, even when its step is drawn again.
           const said = `${event} ${componentId}`;
-          if (this.isGone || this.videoSaid.has(said)) {
+          if (this.isGone || this.videoEvents.has(said)) {
             return;
           }
-          this.videoSaid.add(said);
+          this.videoEvents.add(said);
           if (event === 'failed') {
             this.report('failed', { reason: 'videoFailed' });
           } else {
@@ -196,13 +216,16 @@ export class Display {
           }
         },
         hold: (inside) => {
-          this.holding = inside;
+          this.interacting = inside;
           this.countDown();
         },
       },
       this.stepId,
     );
-    this.report('stepViewed', { stepId: this.stepId });
+    // Going on in a display already reported. Otherwise it goes with `displayed`.
+    if (left) {
+      this.report('stepViewed', { stepId: this.stepId });
+    }
     document.addEventListener('visibilitychange', this.onVisibility);
     this.onVisibility();
     this.expireAt(Date.now() + hooks.expiresIn);
@@ -227,8 +250,12 @@ export class Display {
 
   /** Step `stepId`'s questions now: on tabs, only the panel showing's (correction 20). */
   private questionsOf(stepId: string | undefined): Question[] {
-    const step = this.delivery.steps.find(({ id }) => id === stepId);
+    const step = this.stepOf(stepId);
     return step ? questionsIn(step.root, (key) => this.entries.get(key)) : [];
+  }
+
+  private stepOf(stepId: string | undefined): Step | undefined {
+    return this.delivery.steps.find(({ id }) => id === stepId);
   }
 
   get stepId(): string {
@@ -264,12 +291,16 @@ export class Display {
     );
   }
 
-  /** At most once a display; closing or activating sooner still counts (15.2). */
+  /**
+   * At most once a display; closing or activating sooner still counts (15.2). The first
+   * step's view goes with it, so a message nobody saw counts neither.
+   */
   private sendDisplayed(): void {
     clearTimeout(this.displayedTimer);
     if (!this.displayed) {
       this.displayed = true;
       this.report('displayed');
+      this.report('stepViewed', { stepId: this.path[0] });
       this.hooks.noteDisplayed();
     }
   }
@@ -289,26 +320,35 @@ export class Display {
 
   /**
    * Runs autoDismiss's countdown once the message is on screen, while the page is visible
-   * and nothing holds it.
+   * and nothing holds it. Something entered stops the display's, not a step's own.
    */
   private countDown(): void {
+    this.pauseCountDown();
+    const left = this.stepTimeLeft ?? (this.entered ? undefined : this.displayTimeLeft);
+    if (
+      left === undefined ||
+      this.isGone ||
+      !this.stepShown ||
+      !this.revealed ||
+      isPageHidden() ||
+      this.interacting ||
+      this.prompts > 0
+    ) {
+      return;
+    }
+    this.countingSince = performance.now();
+    this.autoTimer = setTimeout(() => this.dismiss('autoDismiss'), Math.max(left, 0));
+  }
+
+  private pauseCountDown(): void {
     clearTimeout(this.autoTimer);
-    if (this.autoLeft === undefined || this.isGone || this.entered || !this.revealed) {
-      return;
+    const spent = performance.now() - (this.countingSince ?? performance.now());
+    this.countingSince = undefined;
+    if (this.stepTimeLeft !== undefined) {
+      this.stepTimeLeft -= spent;
+    } else if (this.displayTimeLeft !== undefined) {
+      this.displayTimeLeft -= spent;
     }
-    const now = performance.now();
-    if (this.autoSince !== undefined) {
-      this.autoLeft -= now - this.autoSince;
-      this.autoSince = undefined;
-    }
-    if (isPageHidden() || this.holding) {
-      return;
-    }
-    this.autoSince = now;
-    this.autoTimer = setTimeout(
-      () => this.dismiss('autoDismiss'),
-      Math.max(this.autoLeft, 0),
-    );
   }
 
   /** The customer closed it, or it closed by itself: it counts as displayed (15.2). */
@@ -318,7 +358,10 @@ export class Display {
       return;
     }
     this.sendDisplayed();
-    this.report('dismissed', { reason });
+    // Closing by itself once the response completed ends it as answered (correction 25).
+    this.report('dismissed', {
+      reason: reason && this.completed ? 'completed' : reason,
+    });
     this.remove(true);
   }
 
@@ -348,7 +391,8 @@ export class Display {
 
   /**
    * Runs `actions` in turn. A push prompt holds the rest until it closes (clause 9.7);
-   * they then run if the message is still open.
+   * they then run if the message is still open. One that fails stops the rest, unless a
+   * submit went through: its answers are given, so the message still ends or goes on.
    */
   private run(
     actions: Action[],
@@ -369,9 +413,23 @@ export class Display {
     const { messageId, dispatchId } = this.delivery;
     for (const [index, action] of actions.entries()) {
       if (action.type === 'requestPushPermission') {
+        const rest = actions.slice(index + 1);
+        // Submitted and about to end: complete now, as the message may close, or the page
+        // go, before the prompt does.
+        if (
+          after.submitted &&
+          (after.dismiss ||
+            rest.some(({ type }) => type === 'dismiss' || type === 'showMessage'))
+        ) {
+          this.complete(undefined);
+        }
+        this.prompts++;
+        this.countDown();
         void deps.requestPush(action.marketingConsent).then(() => {
+          this.prompts--;
+          this.countDown();
           if (!this.isGone) {
-            this.run(actions.slice(index + 1), after);
+            this.run(rest, after);
           }
         });
         return;
@@ -381,10 +439,20 @@ export class Display {
         // allowed link in its turn, so its router can move before a later dismiss.
         if (!mayOpen(action.url, deps.linkSchemes)) {
           deps.log('error', `In-app link not opened: ${action.url}`);
+          if (after.submitted) {
+            continue;
+          }
           break;
         }
-        if (!deps.openLink(action.url)) {
-          after.url = action.url;
+        const url = withParameters(
+          action.url,
+          (action.answerParameters ?? []).flatMap(({ name, questionId }) => {
+            const chosen = this.chosenOption(questionId);
+            return chosen === undefined ? [] : [[name, chosen] as [string, string]];
+          }),
+        );
+        if (!deps.openLink(url)) {
+          after.url = url;
         }
       } else if (action.type === 'track') {
         deps.track(action.name, action.properties);
@@ -392,8 +460,13 @@ export class Display {
         // Without the clipboard (an insecure page, an old browser) the rest still run.
         navigator.clipboard?.writeText(action.text).catch(() => undefined);
       } else if (action.type === 'performAction') {
-        const { action: name, value } = action;
-        if (!deps.runAction({ action: name, value, messageId, dispatchId })) {
+        const { action: name, valueQuestionId } = action;
+        const value =
+          (valueQuestionId && this.chosenOption(valueQuestionId)) ?? action.value;
+        if (
+          !deps.runAction({ action: name, value, messageId, dispatchId }) &&
+          !after.submitted
+        ) {
           break;
         }
       } else if (action.type === 'goToStep') {
@@ -410,12 +483,12 @@ export class Display {
           break;
         }
         after.submitted = true;
-        // A later step change or dismiss in the same list says where it goes; without
-        // one, the step's `next`, or the following one; after the last, the end.
+        // A later step change, dismiss or message in the same list says where it goes;
+        // without one, the step's `next`, or the following one; after the last, the end.
         if (
           !actions
             .slice(index + 1)
-            .some(({ type }) => type === 'goToStep' || type === 'dismiss')
+            .some(({ type }) => ['goToStep', 'dismiss', 'showMessage'].includes(type))
         ) {
           const { steps } = this.delivery;
           const at = steps.findIndex(({ id }) => id === this.stepId);
@@ -452,11 +525,16 @@ export class Display {
     } else if (after.dismiss || after.followOn) {
       if (after.submitted) {
         this.complete(undefined);
+        // The click alone doesn't close it for Kirora: an answer may have been missing.
+        this.report('dismissed', { reason: 'completed' });
       }
       this.remove(true);
       if (after.followOn) {
         this.hooks.followOn(after.followOn);
       }
+    } else if (!this.stepShown && !this.waiting) {
+      // Its step is on another page: it goes back to waiting, to go on from there.
+      this.remove(false);
     }
     // A link the site didn't open opens in this tab once the other actions have run.
     if (after.url) {
@@ -500,7 +578,8 @@ export class Display {
   private target(action: Extract<Action, { type: 'goToStep' }>): string {
     const answers = this.answers();
     return (
-      action.branches?.find(({ when }) => holds(when, answers))?.stepId ?? action.stepId
+      action.branches?.find(({ when }) => conditionHolds(when, answers))?.stepId ??
+      action.stepId
     );
   }
 
@@ -538,7 +617,7 @@ export class Display {
               : undefined;
           const words = other && this.entries.get(other.questionId);
           if (other && typeof words === 'string' && words.trim()) {
-            answers[other.questionId] = within(words.trim(), other.maxLength);
+            answers[other.questionId] = truncate(words.trim(), other.maxLength);
           }
         }
       }
@@ -546,18 +625,30 @@ export class Display {
     return answers;
   }
 
+  /**
+   * The option chosen in question `questionId`, as text, to pass on (correction 25): only
+   * a choice with one answer, whatever custom HTML asks for, never what was typed.
+   */
+  private chosenOption(questionId: string): string | undefined {
+    const question = this.path
+      .flatMap((stepId) => this.questionsOf(stepId))
+      .find((asked) => asked.questionId === questionId);
+    if (question?.type !== 'choicePicker' || question.multiple) {
+      return undefined;
+    }
+    const outcome = this.outcome(question);
+    return 'answer' in outcome ? String(outcome.answer) : undefined;
+  }
+
   private outcome(question: Question) {
-    return outcomeOf(
-      question,
-      this.entries.get(question.questionId),
-      this.delivery.language,
-    );
+    return outcomeOf(question, this.entries.get(question.key), this.delivery.language);
   }
 
   /** The current step's answers, as the customer leaves it or it closes (15.2). */
   private sendAnswered(): void {
-    // A step the response was completed on: its answers went with it.
-    if (this.completed && this.path.length <= this.locked) {
+    // A step the response was completed on: its answers went with it. One not up yet has
+    // none, or they went when it was left.
+    if (!this.stepShown || (this.completed && this.path.length <= this.locked)) {
       return;
     }
     const answers = this.answers([this.stepId]);
@@ -573,7 +664,7 @@ export class Display {
   private stepAnswered(): boolean {
     const problems = this.questionsOf(this.stepId).flatMap((question) => {
       const message = problemOf(question, this.outcome(question));
-      return message ? [{ questionId: question.questionId, message }] : [];
+      return message ? [{ key: question.key, message }] : [];
     });
     if (problems.length > 0) {
       this.drawn.showProblems(problems);
@@ -590,15 +681,18 @@ export class Display {
       const entries = Object.fromEntries(this.entries);
       hooks.keep({ path: [...path], displayId, locked, completed, entries });
     }
-    // On another page: it goes back to waiting, to go on from here on one of the step's.
+    this.stepShown = false;
+    // Its time stops: it mustn't close by itself while the next step is awaited.
+    this.countDown();
+    this.settledAt = Infinity;
+    clearInterval(this.elementTimer);
+    this.elementTimer = undefined;
+    // On another page: it goes once the actions with this one have run, such as a snooze.
     if (!hooks.fits(stepId)) {
-      this.remove(false);
       return;
     }
-    // A tour's step waits up to 5 seconds for its element, taps ignored meanwhile; one that
-    // doesn't come ends the message for the visit (correction 17).
-    clearInterval(this.elementTimer);
-    this.settledAt = Infinity;
+    // A tour's step waits up to 5 seconds for its element, taps and typing ignored
+    // meanwhile; one that doesn't come ends the message for the visit (correction 17).
     const started = Date.now();
     const show = () => {
       const element = anchorOf(delivery, stepId);
@@ -613,7 +707,11 @@ export class Display {
       clearInterval(this.elementTimer);
       this.elementTimer = undefined;
       this.anchor = element;
+      this.stepShown = true;
       this.drawn.showStep(stepId, back);
+      // The step's own time starts as it shows; without one, the display's goes on.
+      this.stepTimeLeft = this.stepOf(stepId)?.autoDismiss;
+      this.countDown();
       this.settledAt = performance.now() + STEP_SETTLE_MS;
       this.report('stepViewed', { stepId });
       return true;

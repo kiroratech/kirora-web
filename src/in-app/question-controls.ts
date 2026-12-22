@@ -1,18 +1,19 @@
 // Draws a message's questions and their controls (Message Format clauses 6.8, 6.9 and
 // 6.12): fields, options in every style, lists that open, and what's wrong with an answer.
 
-import type { Pen } from './components.js';
+import type { DrawContext } from './components.js';
 import type { OtherText, Question } from './delivery.js';
 import {
   SHADOWS,
-  BORDER,
-  EDGE,
-  SOFT,
+  BORDER_COLOR,
+  EDGE_COLOR,
+  ACCENT_SOFT_COLOR,
   type Style,
   h,
   px,
   color,
   interactive,
+  onWidthChange,
   TICK,
   ALERT,
   svg,
@@ -24,12 +25,12 @@ import { phoneNumber, type Entry } from './questions.js';
 const FACES_3 = ['\u{1F61E}', '\u{1F610}', '\u{1F60A}'];
 const FACES_5 = ['\u{1F620}', '\u{1F61E}', '\u{1F610}', '\u{1F642}', '\u{1F604}'];
 /** Each phone question's country and number as the customer left them. */
-const phones = new WeakMap<object, { country?: string; typed: string }>();
+const phoneEntries = new WeakMap<object, { country?: string; typed: string }>();
 
 /** A choice question's options in a new order, when it asks for that (clause 6.8). */
-function shuffledIfAsked<Asked extends { shuffleOptions: boolean; options: unknown[] }>(
-  question: Asked,
-): Asked {
+function shuffledIfAsked<Choices extends { shuffleOptions: boolean; options: unknown[] }>(
+  question: Choices,
+): Choices {
   if (!question.shuffleOptions) {
     return question;
   }
@@ -42,7 +43,7 @@ function shuffledIfAsked<Asked extends { shuffleOptions: boolean; options: unkno
 }
 
 /** Numbers each dropdown's list, for the ids that tie it to its field. */
-let lists = 0;
+let dropdownCount = 0;
 
 /** A star for the stars display style. */
 const star = () =>
@@ -52,7 +53,7 @@ const star = () =>
     1.5,
   );
 
-/** What draws a question of the message `pen` draws. */
+/** What draws a question of the message `drawContext` draws. */
 export function questionControls({
   theme,
   handlers,
@@ -63,16 +64,16 @@ export function questionControls({
   fields,
   textStyle,
   drawSpan,
-}: Pen): (question: Question) => HTMLElement {
+}: DrawContext): (question: Question) => HTMLElement {
   /** A text field and a dropdown: text never below 16, which stops phones zooming in. */
-  const FIELD: Style = {
+  const FIELD_STYLE: Style = {
     width: '100%',
     'min-height': '48px',
     font: 'inherit',
     'font-size': `${Math.max(theme.baseFontSize, 16)}px`,
     color: 'inherit',
     background: 'transparent',
-    border: `var(--k-edge-width,1px) solid ${EDGE}`,
+    border: `var(--k-edge-width,1px) solid ${EDGE_COLOR}`,
     'border-radius': px(theme.borderRadius),
     outline: 'none',
     transition: 'border-color .12s, box-shadow .12s',
@@ -93,7 +94,7 @@ export function questionControls({
 
   /** A question: its control, and below it the problem that blocks its step (10.2). */
   function drawQuestion(question: Question): HTMLElement {
-    const { questionId } = question;
+    const { key } = question;
     const wrapper = h('div', {
       display: 'flex',
       'flex-direction': 'column',
@@ -142,11 +143,11 @@ export function questionControls({
       problem.append(problemIcon);
     }
     problem.append(problemText);
-    const problemId = `k-problem-${questionId}`;
+    const problemId = `k-problem-${key}`;
     problem.id = problemId;
     // A new entry takes the problem away (clause 10.2).
     const enter = (entry: Entry) => {
-      handlers.entered(questionId, entry);
+      handlers.entered(key, entry);
       showProblem(undefined);
     };
     // An "Other" option's words, asked for below while it's chosen (correction 16).
@@ -162,7 +163,7 @@ export function questionControls({
           Array.isArray(entry) && entry.includes(other.value) ? '' : 'none';
       }
     };
-    showOther(handlers.entry(questionId));
+    showOther(handlers.entry(key));
     const choose = (entry: Entry) => {
       enter(entry);
       showOther(entry);
@@ -229,7 +230,7 @@ export function questionControls({
         field.removeAttribute('aria-describedby');
       }
     }
-    fields.set(questionId, {
+    fields.set(key, {
       showProblem,
       focus: () =>
         (field.matches(FOCUSABLE)
@@ -253,6 +254,7 @@ export function questionControls({
       {
         type: 'textField',
         questionId,
+        key: questionId,
         label,
         showLabel: false,
         required: false,
@@ -297,11 +299,11 @@ export function questionControls({
     const field = h(
       multiline ? 'textarea' : 'input',
       {
-        ...FIELD,
+        ...FIELD_STYLE,
         display: 'block',
         padding: '12px 15px',
         'line-height': '1.375',
-        'min-height': multiline ? '92px' : FIELD['min-height'],
+        'min-height': multiline ? '92px' : FIELD_STYLE['min-height'],
         resize: multiline ? 'vertical' : undefined,
         'text-align': latin && direction === 'rtl' ? 'right' : undefined,
       },
@@ -326,7 +328,7 @@ export function questionControls({
         ...(inputType === 'text' ? { maxlength: String(question.maxLength) } : {}),
       },
     ) as HTMLInputElement | HTMLTextAreaElement;
-    const entry = handlers.entry(question.questionId);
+    const entry = handlers.entry(question.key);
     field.value = typeof entry === 'string' ? entry : '';
     // `::placeholder` can only be styled in a style sheet, which a site's CSP may block.
     const placeholder = h(
@@ -337,7 +339,7 @@ export function questionControls({
         left: '0',
         right: '0',
         padding: '13px 16px',
-        'font-size': FIELD['font-size'],
+        'font-size': FIELD_STYLE['font-size'],
         'line-height': '1.375',
         color: 'var(--k-text-65)',
         'pointer-events': 'none',
@@ -374,12 +376,12 @@ export function questionControls({
     enter: (entry: Entry) => void,
   ): HTMLElement {
     const placeholder = question.placeholder ?? 'Choose an option';
-    const entry = handlers.entry(question.questionId);
+    const entry = handlers.entry(question.key);
     const wrapper = h('div', {});
     const trigger = h(
       'button',
       {
-        ...FIELD,
+        ...FIELD_STYLE,
         display: 'flex',
         'align-items': 'center',
         padding: '0 14px 0 15px',
@@ -445,8 +447,8 @@ export function questionControls({
       .map((pair) => ({ pair, label: `${named?.(pair[0]) ?? pair[0]} +${pair[1]}` }))
       .sort((a, b) => collator.compare(a.label, b.label));
     // As left, when the customer comes back to it: its country and the number typed.
-    const entry = handlers.entry(question.questionId);
-    const kept = phones.get(question);
+    const entry = handlers.entry(question.key);
+    const kept = phoneEntries.get(question);
     // Only while it's still this question's answer, not one from an earlier showing.
     const left =
       kept &&
@@ -461,7 +463,7 @@ export function questionControls({
     );
     const wrapper = h('div', {});
     const field = h('div', {
-      ...FIELD,
+      ...FIELD_STYLE,
       display: 'flex',
       padding: '0',
     });
@@ -471,7 +473,7 @@ export function questionControls({
         display: 'flex',
         'align-items': 'center',
         padding: '0 12px',
-        'border-inline-end': `var(--k-edge-width,1px) solid ${EDGE}`,
+        'border-inline-end': `var(--k-edge-width,1px) solid ${EDGE_COLOR}`,
         'white-space': 'nowrap',
         cursor: 'pointer',
       },
@@ -505,7 +507,7 @@ export function questionControls({
     focusable(field);
     const update = () => {
       const pair = rows[chosen]?.pair;
-      phones.set(question, { country: pair?.[0], typed: input.value });
+      phoneEntries.set(question, { country: pair?.[0], typed: input.value });
       enter(phoneNumber(input.value, pair));
     };
     input.addEventListener('input', update);
@@ -552,7 +554,7 @@ export function questionControls({
     wrapper: HTMLElement,
     chevronSize: number,
   ): void {
-    const listId = `k-list-${++lists}`;
+    const listId = `k-list-${++dropdownCount}`;
     const rows = choices.names.map((label, index) => ({ label, index }));
     if (choices.placeholder !== undefined) {
       rows.unshift({ label: choices.placeholder, index: -1 });
@@ -588,7 +590,7 @@ export function questionControls({
           visible[at]!.index === chosen
             ? on
               ? 'var(--k-accent-16)'
-              : SOFT
+              : ACCENT_SOFT_COLOR
             : on
               ? 'var(--k-text-8)'
               : '';
@@ -677,7 +679,7 @@ export function questionControls({
         search = h(
           'input',
           {
-            ...FIELD,
+            ...FIELD_STYLE,
             'min-height': '40px',
             'margin-bottom': '4px',
             padding: '0 12px',
@@ -855,12 +857,13 @@ export function questionControls({
         'flex-wrap': chips ? 'wrap' : undefined,
         // Space between wrapped chips: flexbox gap needs Chrome 84; grid gap doesn't.
         margin: chips ? '-4px' : undefined,
-        'grid-gap': scaled ? '4px' : undefined,
         'border-radius': px(theme.borderRadius),
+        // An option's edge goes over its neighbours', never over the close button.
+        isolation: 'isolate',
       },
       { role: multiple ? 'group' : 'radiogroup', 'aria-label': question.label },
     );
-    const entry = handlers.entry(question.questionId);
+    const entry = handlers.entry(question.key);
     // Only what it still offers, as `outcomeOf` counts them.
     let selected = question.options
       .map(({ value }) => value)
@@ -893,7 +896,7 @@ export function questionControls({
               'align-items': 'center',
               'justify-content': style === 'list' ? 'flex-start' : 'center',
               'min-height': chips ? '44px' : '48px',
-              'min-width': '44px',
+              'min-width': scaled ? '0' : '44px',
               padding: style === 'list' ? '12px 16px' : scaled ? '0' : '0 16px',
               'margin-top': style === 'list' && index > 0 ? '8px' : undefined,
               margin: chips ? '4px' : undefined,
@@ -995,7 +998,7 @@ export function questionControls({
         // The chosen face on a soft tint with an accent edge; once one is chosen, the
         // others fade back, but not out of reach.
         button.style.background = isSelected
-          ? SOFT
+          ? ACCENT_SOFT_COLOR
           : hover
             ? 'var(--k-text-4)'
             : 'transparent';
@@ -1007,7 +1010,7 @@ export function questionControls({
       button.style.background = filled
         ? 'var(--k-accent)'
         : isSelected
-          ? SOFT
+          ? ACCENT_SOFT_COLOR
           : hover
             ? 'var(--k-text-4)'
             : 'transparent';
@@ -1015,8 +1018,10 @@ export function questionControls({
       // An option's edge stays as it is when its question has a problem: only a list
       // option's mark shows it.
       button.style.border = `1px solid ${
-        isSelected ? 'var(--k-accent)' : hover ? 'var(--k-text)' : BORDER
+        isSelected ? 'var(--k-accent)' : hover ? 'var(--k-text)' : BORDER_COLOR
       }`;
+      // Its edge over its neighbours', where a scale's cells are joined.
+      button.style.zIndex = isSelected || hover ? '1' : '';
       if (chips) {
         (button.firstElementChild as SVGElement).style.display = isSelected ? '' : 'none';
       }
@@ -1026,7 +1031,7 @@ export function questionControls({
         mark.style.background = isSelected ? 'var(--k-accent)' : 'transparent';
         mark.style.border = isSelected
           ? '1px solid var(--k-accent)'
-          : `var(--k-edge-width,1.5px) solid ${EDGE}`;
+          : `var(--k-edge-width,1.5px) solid ${EDGE_COLOR}`;
         // Not `visible`, which would show it through a message that's hidden.
         (mark.firstElementChild as HTMLElement | SVGElement).style.visibility = isSelected
           ? ''
@@ -1057,7 +1062,7 @@ export function questionControls({
           const lit = index <= chosen;
           const shape = (button.firstElementChild as SVGElement).style;
           shape.fill = lit ? 'var(--k-accent)' : preview ? 'var(--k-accent-35)' : 'none';
-          shape.stroke = lit || preview ? 'var(--k-accent)' : EDGE;
+          shape.stroke = lit || preview ? 'var(--k-accent)' : EDGE_COLOR;
         } else {
           paintOption(index);
         }
@@ -1104,7 +1109,7 @@ export function questionControls({
     const [low, high] = [question.minLabel, question.maxLabel].map((words, index) => {
       const end = h('span', { 'text-align': index ? 'end' : 'start' });
       end.textContent = words ?? '';
-      end.id = `k-${index ? 'max' : 'min'}-${question.questionId}`;
+      end.id = `k-${index ? 'max' : 'min'}-${question.key}`;
       return end;
     });
     ends.append(low!, high!);
@@ -1115,23 +1120,33 @@ export function questionControls({
   }
 
   /**
-   * Lays out a scale's options as separate cells at least 44 wide, in one row, or where
-   * they don't fit, in as few rows as fit, spread evenly: 0 to 10 on a phone is 6 and 5,
-   * never 10 and a lone 11th (clause 6.8).
+   * Lays out a scale's options in one row (correction 24): apart where each can be 32
+   * wide, otherwise joined, down to 24. Narrower still, in as few rows as fit, spread
+   * evenly: never 10 and a lone 11th.
    */
   function balance(group: HTMLElement, cells: HTMLElement[]): void {
     const count = cells.length;
+    const radius = px(theme.borderRadius)!;
     const lay = (width: number) => {
-      const fit = Math.max(1, Math.min(count, Math.floor((width + 4) / 48)));
-      const columns = Math.ceil(count / Math.ceil(count / fit));
+      const fit = Math.max(1, Math.floor((width + 4) / 36));
+      const joined = count > fit && width / count >= 24;
+      const columns = joined ? count : Math.ceil(count / Math.ceil(count / fit));
       group.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+      group.style.gridGap = joined ? '0' : '4px';
+      cells.forEach(({ style }, index) => {
+        // Joined cells share an edge, and only the ends of their row are round.
+        style.marginInlineStart = joined && index ? '-1px' : '';
+        const [left, right] = [index === 0, index === count - 1].map((end) =>
+          joined && !end ? '0' : radius,
+        );
+        style.borderRadius =
+          direction === 'rtl'
+            ? `${right} ${left} ${left} ${right}`
+            : `${left} ${right} ${right} ${left}`;
+      });
     };
     lay(352);
-    if (typeof ResizeObserver === 'function') {
-      const observer = new ResizeObserver(([entry]) => lay(entry!.contentRect.width));
-      observer.observe(group);
-      stops.push(() => observer.disconnect());
-    }
+    onWidthChange(group, lay, stops);
   }
 
   /** A box the customer ticks, with its label beside it (clause 6.12). */
@@ -1139,7 +1154,7 @@ export function questionControls({
     question: Extract<Question, { type: 'checkbox' }>,
     enter: (entry: Entry) => void,
   ): HTMLElement {
-    let ticked = handlers.entry(question.questionId) === true;
+    let ticked = handlers.entry(question.key) === true;
     const row = h('div', {
       display: 'flex',
       // A long consent starts level with the box.
@@ -1184,7 +1199,7 @@ export function questionControls({
       box.style.background = ticked ? 'var(--k-accent)' : 'none';
       box.style.border = ticked
         ? '1px solid var(--k-accent)'
-        : `var(--k-edge-width,1.5px) solid ${EDGE}`;
+        : `var(--k-edge-width,1.5px) solid ${EDGE_COLOR}`;
       tick.style.visibility = ticked ? '' : 'hidden';
     };
     update();
@@ -1195,7 +1210,7 @@ export function questionControls({
     };
     interactive(row, ({ hover }) => {
       if (!ticked) {
-        box.style.borderColor = hover ? 'var(--k-accent)' : EDGE;
+        box.style.borderColor = hover ? 'var(--k-accent)' : EDGE_COLOR;
       }
     });
     if (spans) {

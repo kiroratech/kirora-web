@@ -73,3 +73,13 @@ export function sentWhen(sentAt: number, language: string, now = Date.now()): st
     return sent.toLocaleDateString();
   }
 }
+
+/** When it was sent, in full, in the message's language if the browser knows it. */
+export function sentOn(sentAt: number, language: string): string {
+  const sent = new Date(sentAt);
+  try {
+    return sent.toLocaleString(language);
+  } catch {
+    return sent.toLocaleString();
+  }
+}
