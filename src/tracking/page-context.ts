@@ -135,7 +135,7 @@ function pageUrl(address: URL, canonical: URL | undefined): string {
   return withoutFragment(url);
 }
 
-function withoutFragment(url: URL): string {
+export function withoutFragment(url: URL): string {
   const { href } = url;
   const fragmentStart = href.indexOf('#');
   return fragmentStart === -1 ? href : href.slice(0, fragmentStart);
@@ -221,6 +221,21 @@ function waitForNewTitle(previousTitle: string, onReady: () => void): void {
 }
 
 /**
+ * Calls `onNavigation` on every navigation, through `history` or back and forward. A
+ * `history` call is heard as it's made, before the address changes. Returns a function
+ * that stops watching.
+ */
+export function watchNavigation(onNavigation: () => void): () => void {
+  patchHistory();
+  navigationWatchers.add(onNavigation);
+  addEventListener('popstate', onNavigation);
+  return () => {
+    navigationWatchers.delete(onNavigation);
+    removeEventListener('popstate', onNavigation);
+  };
+}
+
+/**
  * Calls `onPageView` now and on every path change, including SPA navigations through
  * `history`. Query-only changes don't count. Returns a function that stops watching.
  */
@@ -247,16 +262,13 @@ export function watchPageViews(onPageView: () => void): () => void {
       });
     });
   };
-  patchHistory();
-  navigationWatchers.add(onNavigation);
-  addEventListener('popstate', onNavigation);
+  const stop = watchNavigation(onNavigation);
   onPageView();
   // In a replay, catches a page the app moved to after the held one, before we loaded.
   onNavigation();
   return () => {
     watching = false;
-    navigationWatchers.delete(onNavigation);
-    removeEventListener('popstate', onNavigation);
+    stop();
   };
 }
 

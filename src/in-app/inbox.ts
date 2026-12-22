@@ -1,0 +1,780 @@
+// One customer's inbox (Message Format clause 5.6, Template clause 5.3): entries kept in
+// step with Kirora over the stream, and the calls that read and delete them.
+
+import type { ClientApi } from '../api/client-api.js';
+import { isApiError } from '../errors.js';
+import type { SignedInUser } from '../identity/identity.js';
+import type { InboxMessage } from '../types.js';
+import type { Log } from '../utils/log.js';
+import { MAX_TIMER_MS } from '../utils/timeout.js';
+import {
+  checkInboxEntry,
+  checkInboxSettings,
+  type InboxEntry,
+  type InboxSettings,
+} from './delivery.js';
+import { mayOpen } from './links.js';
+import type { NewReport } from './reports.js';
+
+/** What the inbox holds, as saved with the session and passed to a new tab. */
+export type InboxSnapshot = {
+  entries: InboxEntry[];
+  unreadCount: number;
+  settings?: InboxSettings;
+  nextCursor?: string | null;
+};
+
+/** Older entries fetched at a time, when the list reaches its end. */
+const PAGE_SIZE = 50;
+
+type InboxDependencies = {
+  api: ClientApi;
+  user: () => SignedInUser;
+  /** The site's `linkSchemes`: schemes a link may open besides https. */
+  linkSchemes: readonly string[];
+  /** Offers a link to the site's `handleDeepLink`: true if the site opened it itself. */
+  openLink: (url: string) => boolean;
+  /** Opens a link the site didn't, once reports are stored. */
+  leave: (url: string) => void;
+  report: (report: NewReport) => void;
+  log: Log;
+  /** The inbox changed: saved, passed to other tabs and told to the site. */
+  changed: () => void;
+  /** Kirora's time now, which expiry is measured against; undefined until it's known. */
+  now: () => number | undefined;
+  /** Connects again at once, for the panel's Try again: false if it can't now. */
+  retry: () => boolean;
+};
+
+/**
+ * Whether Kirora holds an entry read, or not at all (`gone`), as last heard, while calls
+ * about it are unanswered.
+ */
+type Confirmed = { read: boolean; gone?: boolean; at: number; unanswered: number };
+
+/** What an entry adds to the count: 1 while it's unread and still there. */
+const unread = ({ read, gone }: { read: boolean; gone?: boolean }): number =>
+  read || gone ? 0 : 1;
+
+export class Inbox {
+  private entries = new Map<string, InboxEntry>();
+  /** After a full Connect, the entries arriving before `ready`, which replace the rest. */
+  private incoming: Map<string, InboxEntry> | undefined;
+  /** Unread in the whole inbox, as Kirora holds it: without the calls still unanswered. */
+  private count = 0;
+  settings: InboxSettings | undefined;
+  /** Whether a whole list is held: from Kirora, another tab, or before a reload. */
+  loaded = false;
+  /** Since when Kirora can't be reached, or undefined while it can be, or is being tried. */
+  downSince: number | undefined;
+  /** Hears when `loaded` or `downSince` change, which the site's listeners don't. */
+  onStatus: (() => void) | undefined;
+  /** Messages read here before, so a first read is reported once (clause 15.2). */
+  private readonly reported = new Set<string>();
+  /**
+   * What last set each entry, and when Kirora last gave the count: Kirora, another tab,
+   * or a call here. A failed call undoes only what nothing has changed since.
+   */
+  private stamp = 0;
+  private readonly told = new Map<string, number>();
+  /** By entry, what a refused call goes back to. */
+  private readonly confirmed = new Map<string, Confirmed>();
+  private countTold = 0;
+  /** The latest change made here, and how many are still unanswered. */
+  private latest = 0;
+  private unanswered = 0;
+  /** Read changes and deletions made while a full Connect's entries arrive. */
+  private during = new Map<string, boolean | 'deleted'>();
+  /** When the full Connect whose entries are arriving began. */
+  private connectedAt = 0;
+  private stopped = false;
+  /** Wakes when the next entry expires. */
+  private expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Where older entries than those held start, at `GET /inbox`; null when there are none. */
+  private nextCursor: string | null = null;
+  /** The page being fetched, which a second call waits for. */
+  private fetching: Promise<void> | undefined;
+  /** Changes to entries not held while a page is fetched: it may hold them as they were. */
+  private notHeld = new Map<string, boolean | 'deleted'>();
+  /**
+   * The latest Mark all as read, and the messages of pages that arrived since, which it
+   * read too, to go back unread with it if it's refused.
+   */
+  private readAll: { mine: number; held: InboxEntry[]; answered?: true } | undefined;
+  /** Marks of all as read still unanswered. */
+  private readingAll = 0;
+
+  constructor(private readonly deps: InboxDependencies) {}
+
+  /** The session ended. */
+  stop(): void {
+    this.stopped = true;
+    clearTimeout(this.expiryTimer);
+  }
+
+  /** Unread in the whole inbox, with what was changed here and is still unanswered. */
+  get unreadCount(): number {
+    let count = this.count;
+    if (this.readingAll) {
+      // Those not loaded are read too.
+      count = 0;
+      this.entries.forEach(({ read }) => (count += read ? 0 : 1));
+      return count;
+    }
+    for (const [messageId, confirmed] of this.confirmed) {
+      const entry = this.entries.get(messageId);
+      count += (entry && !entry.read ? 1 : 0) - unread(confirmed);
+    }
+    return Math.max(0, count);
+  }
+
+  /** Kirora gave the count, as of `at`. It leaves out what has expired, so that goes first. */
+  private counted(count: number, at: number): void {
+    this.expire();
+    this.count = count;
+    this.countTold = at;
+  }
+
+  /**
+   * Expired entries go. Answers when the next one expires. Not before Kirora's time is
+   * known: by a device clock that runs ahead, valid entries would go. Nor while a full
+   * Connect's entries arrive: those held are about to be replaced.
+   */
+  private expire(): number {
+    const now = this.deps.now();
+    let next = Infinity;
+    if (now === undefined || this.incoming) {
+      return next;
+    }
+    for (const [messageId, entry] of this.entries) {
+      if (entry.expiresAt > now) {
+        next = Math.min(next, entry.expiresAt);
+        continue;
+      }
+      const confirmed = this.confirmed.get(messageId);
+      this.count = Math.max(0, this.count - unread(confirmed ?? entry));
+      if (confirmed) {
+        confirmed.gone = true;
+      }
+      this.entries.delete(messageId);
+    }
+    return next;
+  }
+
+  /** Something changed: expired entries go, and the next expiry is awaited. */
+  private changed(): void {
+    clearTimeout(this.expiryTimer);
+    // A call answered after the session ended changes nothing anyone sees.
+    if (this.stopped) {
+      return;
+    }
+    const next = this.expire();
+    if (next < Infinity) {
+      this.expiryTimer = setTimeout(
+        () => this.changed(),
+        Math.min(next - this.deps.now()!, MAX_TIMER_MS),
+      );
+    }
+    this.deps.changed();
+  }
+
+  /**
+   * Connected: the settings, and unless nothing changed, the unread count. The entries
+   * that follow, up to `ready`, are all there are.
+   */
+  connected(data: Record<string, unknown>): void {
+    // Reached: shown with the rest by the `changed()` below.
+    this.downSince = undefined;
+    const settings = checkInboxSettings(data.inbox);
+    if (settings) {
+      this.settings = settings;
+    }
+    if (data.unchanged !== true) {
+      this.incoming = new Map();
+      this.during.clear();
+      // The newest entries only: older ones are fetched again when they're wanted.
+      this.nextCursor =
+        typeof data.inboxNextCursor === 'string' ? data.inboxNextCursor : null;
+      this.connectedAt = ++this.stamp;
+      if (typeof data.unreadCount === 'number') {
+        this.counted(data.unreadCount, this.stamp);
+      }
+    } else {
+      this.incoming = undefined;
+    }
+    this.changed();
+  }
+
+  /**
+   * The entries sent at Connect replace those held: one gone meanwhile isn't among them.
+   * What changed here as they arrived still holds.
+   */
+  ready(): void {
+    if (this.incoming) {
+      for (const [messageId, change] of this.during) {
+        const entry = this.incoming.get(messageId);
+        if (change === 'deleted') {
+          this.incoming.delete(messageId);
+        } else if (entry) {
+          entry.read = change;
+        }
+      }
+      for (const entry of this.incoming.values()) {
+        if (!this.during.has(entry.messageId)) {
+          this.readWithAll(entry, this.connectedAt);
+        }
+      }
+      this.during.clear();
+      this.entries = this.incoming;
+      this.incoming = undefined;
+      this.loaded = true;
+      this.changed();
+    }
+  }
+
+  /** Kirora was reached (`true`), or the stream to it is down. */
+  reachable(reached: boolean): void {
+    const downSince = reached ? undefined : (this.downSince ?? Date.now());
+    if (downSince !== this.downSince) {
+      this.downSince = downSince;
+      this.onStatus?.();
+    }
+  }
+
+  /** The panel's Try again: connects at once. */
+  retry(): void {
+    if (this.deps.retry()) {
+      this.reachable(true);
+    }
+  }
+
+  /** An `inbox` event: an entry at Connect, or a new one later. */
+  receive(data: Record<string, unknown>): void {
+    const entry = checkInboxEntry(data.delivery, data.read, data.deletable);
+    if (!entry) {
+      this.deps.log('debug', 'An inbox entry was left out: it is not valid');
+      return;
+    }
+    const known = this.entries.get(entry.messageId);
+    const before = known ? unread(this.confirmed.get(entry.messageId) ?? known) : 0;
+    this.confirm(entry.messageId, entry.read, ++this.stamp);
+    if (this.incoming) {
+      this.incoming.set(entry.messageId, entry);
+      return;
+    }
+    // Kirora's count of the whole inbox comes with every new entry but those at Connect.
+    const { unreadCount } = data;
+    const given = typeof unreadCount === 'number';
+    if (given) {
+      this.counted(unreadCount, this.stamp);
+    }
+    if (known && known.revision >= entry.revision) {
+      if (given) {
+        this.changed();
+      }
+      return;
+    }
+    if (!given) {
+      this.count += unread(entry) - before;
+    }
+    this.told.set(entry.messageId, this.stamp);
+    this.entries.set(entry.messageId, entry);
+    this.changed();
+  }
+
+  /** An `inboxState` event: entries read, unread or deleted, here or on another device. */
+  state(data: Record<string, unknown>): void {
+    const at = ++this.stamp;
+    const ids = Array.isArray(data.messageIds) ? data.messageIds : [];
+    const change =
+      data.deleted === true
+        ? 'deleted'
+        : typeof data.read === 'boolean'
+          ? data.read
+          : undefined;
+    for (const messageId of ids) {
+      if (typeof messageId !== 'string') {
+        continue;
+      }
+      // A read change to one being deleted here leaves the deletion the latest: refused,
+      // the entry comes back, read or unread as now confirmed.
+      const entry = this.entries.get(messageId);
+      if (change === 'deleted' || entry || this.incoming) {
+        this.told.set(messageId, at);
+      }
+      if (change === undefined) {
+        continue;
+      }
+      if (change === 'deleted') {
+        this.entries.delete(messageId);
+        this.incoming?.delete(messageId);
+        const confirmed = this.confirmed.get(messageId);
+        if (confirmed) {
+          confirmed.gone = true;
+        }
+      } else {
+        if (entry) {
+          entry.read = change;
+        }
+        this.confirm(messageId, change, at);
+      }
+      this.noteDuring(messageId, change);
+      if (this.fetching && !this.entries.has(messageId)) {
+        this.notHeld.set(messageId, change);
+      }
+    }
+    if (typeof data.unreadCount === 'number') {
+      this.counted(data.unreadCount, at);
+    }
+    this.changed();
+  }
+
+  /** The entries not yet expired, newest first. */
+  list(now = this.deps.now()): InboxEntry[] {
+    return [...this.entries.values()]
+      .filter(({ expiresAt }) => now === undefined || expiresAt > now)
+      .sort((a, b) => b.sentAt - a.sentAt);
+  }
+
+  /** The entries as the site sees them, newest first. */
+  messages(): InboxMessage[] {
+    return this.list().map((entry) => toMessage(entry, this.deps.linkSchemes));
+  }
+
+  /**
+   * What's held, to save or pass on; nothing before the first list, nor while a full
+   * Connect's entries arrive, when the count is already the new list's.
+   */
+  snapshot(): InboxSnapshot | undefined {
+    if (!this.loaded || this.incoming) {
+      return undefined;
+    }
+    return {
+      entries: [...this.entries.values()],
+      unreadCount: this.unreadCount,
+      settings: this.settings,
+      nextCursor: this.nextCursor,
+    };
+  }
+
+  /** Older entries exist than those held. */
+  get hasMore(): boolean {
+    return this.nextCursor !== null;
+  }
+
+  /**
+   * `fetchNextInboxPage()`: the next older entries, added to those held. Nothing when
+   * there are none; a call while one is under way waits for it. The count stays
+   * Kirora's: older entries are already in it. Rejects when the call fails.
+   */
+  fetchNextPage(): Promise<void> {
+    const cursor = this.nextCursor;
+    if (cursor === null || this.incoming) {
+      return Promise.resolve();
+    }
+    // Drawn once it's over: a page with nothing to show has the next one fetched.
+    this.fetching ??= this.fetchPage(cursor)
+      .finally(() => {
+        this.fetching = undefined;
+        this.notHeld.clear();
+      })
+      .then((added) => {
+        if (added) {
+          this.changed();
+        }
+      });
+    return this.fetching;
+  }
+
+  /** Answers whether the page was added: not when a Connect replaced the list. */
+  private async fetchPage(cursor: string): Promise<boolean> {
+    const asked = this.stamp;
+    let next: unknown = null;
+    const page = await this.deps.api.request<unknown[]>(
+      'GET',
+      `/inbox?limit=${PAGE_SIZE}&cursor=${encodeURIComponent(cursor)}`,
+      {
+        as: this.deps.user(),
+        onMeta: (meta) => {
+          next = (meta as { pagination?: { nextCursor?: unknown } } | undefined)
+            ?.pagination?.nextCursor;
+        },
+      },
+    );
+    // A Connect since gave the newest entries again, and where older ones start: this
+    // page may hold what has gone since.
+    if (this.nextCursor !== cursor || this.incoming || this.connectedAt > asked) {
+      return false;
+    }
+    this.nextCursor = typeof next === 'string' ? next : null;
+    for (const data of Array.isArray(page) ? page : []) {
+      const raw = Object(data) as Record<string, unknown>;
+      const entry = checkInboxEntry(raw.delivery, raw.read, raw.deletable);
+      const change = entry && this.notHeld.get(entry.messageId);
+      // What the stream already holds is as new as it gets.
+      if (!entry || this.entries.has(entry.messageId) || change === 'deleted') {
+        continue;
+      }
+      if (change !== undefined) {
+        entry.read = change;
+      } else {
+        this.readWithAll(entry, asked);
+      }
+      this.entries.set(entry.messageId, entry);
+    }
+    return true;
+  }
+
+  /** `entry` is read too if a Mark all as read was made since it was asked for, at `asked`. */
+  private readWithAll(entry: InboxEntry, asked: number): void {
+    if (!entry.read && this.readAll && this.readAll.mine > asked) {
+      if (!this.readAll.answered) {
+        this.claim([entry], this.readAll.mine);
+        this.readAll.held.push(entry);
+      }
+      entry.read = true;
+    }
+  }
+
+  /** What another tab, or this one before a reload, held. */
+  restore(snapshot: InboxSnapshot): void {
+    this.countTold = ++this.stamp;
+    this.entries = new Map(snapshot.entries.map((entry) => [entry.messageId, entry]));
+    this.count = snapshot.unreadCount;
+    this.entries.forEach(({ messageId, read }) =>
+      this.confirm(messageId, read, this.stamp),
+    );
+    this.confirmed.forEach(
+      (held, messageId) => (held.gone = !this.entries.has(messageId)),
+    );
+    this.settings = snapshot.settings;
+    this.nextCursor = snapshot.nextCursor ?? null;
+    this.loaded = true;
+    this.changed();
+  }
+
+  has(messageId: string): boolean {
+    return this.entries.has(messageId);
+  }
+
+  /**
+   * Marks an entry read or unread, here at once and then with Kirora, whose answer holds
+   * the count. The first read is also reported as its display (clause 15.2). Nothing for
+   * an entry not held.
+   */
+  async markRead(messageId: string, read: boolean): Promise<void> {
+    const entry = this.entries.get(messageId);
+    if (!entry) {
+      return;
+    }
+    const changed = entry.read !== read;
+    const mine = ++this.stamp;
+    const answered = this.claim([entry], mine);
+    if (changed) {
+      entry.read = read;
+      this.noteDuring(messageId, read);
+      this.changed();
+    }
+    // Only the first read: one that arrived read, or is made unread, was read before.
+    if (read && changed && !this.reported.has(messageId)) {
+      this.deps.report({ messageId, revision: entry.revision, type: 'displayed' });
+    }
+    if (read || changed) {
+      this.reported.add(messageId);
+    }
+    await this.change(
+      mine,
+      () => this.call('PUT', `/inbox/${encodeURIComponent(messageId)}/read`, { read }),
+      () => this.undo([messageId], mine),
+      () => {
+        if (this.confirm(messageId, read, mine)) {
+          this.count += read ? -1 : 1;
+        }
+      },
+      answered,
+    );
+  }
+
+  /**
+   * Notes the call `mine` as the latest about `entries`, even one asking for what they
+   * already show, and what they go back to if it's refused. Answers what to call once
+   * it's answered.
+   */
+  private claim(entries: InboxEntry[], mine: number): () => void {
+    for (const { messageId, read } of entries) {
+      const at = this.told.get(messageId) ?? 0;
+      const confirmed = this.confirmed.get(messageId) ?? { read, at, unanswered: 0 };
+      this.told.set(messageId, mine);
+      confirmed.unanswered++;
+      this.confirmed.set(messageId, confirmed);
+    }
+    return () => {
+      for (const { messageId } of entries) {
+        const confirmed = this.confirmed.get(messageId);
+        if (confirmed && --confirmed.unanswered === 0) {
+          this.confirmed.delete(messageId);
+        }
+      }
+    };
+  }
+
+  /**
+   * Kirora holds an entry read or unread, as of `at`, unless heard since. Answers whether
+   * that's a change.
+   */
+  private confirm(messageId: string, read: boolean, at: number): boolean {
+    const confirmed = this.confirmed.get(messageId);
+    if (!confirmed || at <= confirmed.at) {
+      return false;
+    }
+    const changes = confirmed.read !== read && !confirmed.gone;
+    confirmed.read = read;
+    confirmed.at = at;
+    return changes;
+  }
+
+  /**
+   * Makes the change `mine` with Kirora. Its answer's count holds only if it's the latest
+   * change and no other is unanswered, and Kirora hasn't given one since: until then the
+   * count kept here is as good. `done` notes that Kirora took it, and what that does to
+   * the count; failed, it's undone, and the error thrown. `answered` runs either way, last.
+   */
+  private async change(
+    mine: number,
+    send: () => Promise<{ unreadCount?: number } | undefined>,
+    undo: () => void,
+    done: () => void,
+    answered: () => void,
+  ): Promise<void> {
+    this.latest = mine;
+    this.unanswered++;
+    let answer: { unreadCount?: number } | undefined;
+    let shown: number;
+    try {
+      answer = await send();
+      shown = this.unreadCount;
+      done();
+    } catch (error) {
+      undo();
+      throw error;
+    } finally {
+      this.unanswered--;
+      answered();
+    }
+    if (
+      typeof answer?.unreadCount === 'number' &&
+      mine === this.latest &&
+      !this.unanswered &&
+      this.countTold < mine
+    ) {
+      this.counted(answer.unreadCount, mine);
+    }
+    if (this.unreadCount !== shown) {
+      this.changed();
+    }
+  }
+
+  /** Notes a change made while a full Connect's entries arrive, for `ready` to keep. */
+  private noteDuring(messageId: string, change: boolean | 'deleted'): void {
+    if (this.incoming) {
+      this.during.set(messageId, change);
+    }
+  }
+
+  /** Marks every entry read. */
+  async markAllRead(): Promise<void> {
+    const held = [...this.entries.values()];
+    const mine = ++this.stamp;
+    // Those already read here too: a call still unanswered may have made them so.
+    const answered = this.claim(held, mine);
+    for (const entry of held) {
+      if (!entry.read) {
+        entry.read = true;
+        this.noteDuring(entry.messageId, true);
+      }
+    }
+    this.readingAll++;
+    const readAll: NonNullable<Inbox['readAll']> = { mine, held };
+    this.readAll = readAll;
+    this.changed();
+    await this.change(
+      mine,
+      () => this.call('POST', '/inbox/read-all'),
+      () => {
+        this.readingAll--;
+        if (this.readAll === readAll) {
+          this.readAll = undefined;
+        }
+        this.undo(
+          held.map(({ messageId }) => messageId),
+          mine,
+        );
+      },
+      () => {
+        this.readingAll--;
+        readAll.answered = true;
+        this.confirmed.forEach((_, messageId) => this.confirm(messageId, true, mine));
+        // All that's left unread, unless Kirora has counted since: what came after.
+        if (this.countTold < mine) {
+          this.count = 0;
+          this.entries.forEach((entry, messageId) => {
+            this.count += unread(this.confirmed.get(messageId) ?? entry);
+          });
+        }
+      },
+      answered,
+    );
+  }
+
+  /**
+   * The call `mine` about these entries failed: each goes back to what Kirora last
+   * confirmed, unless Kirora or a later call has set it since.
+   */
+  private undo(messageIds: string[], mine: number): void {
+    for (const messageId of messageIds) {
+      const confirmed = this.confirmed.get(messageId);
+      if (!confirmed || this.told.get(messageId) !== mine) {
+        continue;
+      }
+      // What a full Connect brings is what Kirora holds: nothing to keep over it.
+      this.during.delete(messageId);
+      const entry = this.entries.get(messageId);
+      if (entry) {
+        entry.read = confirmed.read;
+      }
+    }
+    this.changed();
+  }
+
+  /**
+   * Deletes an entry, where the workspace allows it and it isn't transactional; Kirora
+   * refuses otherwise, and the entry stays.
+   */
+  async remove(messageId: string): Promise<void> {
+    // Gone from the list at once; back if Kirora refuses, unless it changed meanwhile.
+    const entry = this.entries.get(messageId);
+    const mine = ++this.stamp;
+    const toldBefore = this.told.get(messageId) ?? 0;
+    const answered = this.claim(entry ? [entry] : [], mine);
+    const confirmed = this.confirmed.get(messageId);
+    if (entry) {
+      this.noteDuring(messageId, 'deleted');
+      this.entries.delete(messageId);
+      this.changed();
+    }
+    await this.change(
+      mine,
+      () =>
+        this.call('DELETE', `/inbox/${encodeURIComponent(messageId)}`).catch(
+          (error: unknown) => {
+            // Already deleted, perhaps on another device.
+            if (isApiError(error) && error.status === 404) {
+              return undefined;
+            }
+            throw error;
+          },
+        ),
+      () => {
+        if (!entry || !confirmed || confirmed.gone || this.entries.has(messageId)) {
+          return;
+        }
+        if (confirmed.unanswered > 1 && confirmed.at <= toldBefore) {
+          // Marked read or unread just before: that call's answer settles it.
+          this.told.set(messageId, toldBefore);
+        } else {
+          entry.read = confirmed.read;
+        }
+        this.entries.set(messageId, entry);
+        this.during.delete(messageId);
+        this.changed();
+      },
+      () => {
+        const held = this.confirmed.get(messageId);
+        if (held && !held.gone) {
+          this.count -= unread(held);
+          held.gone = true;
+        }
+      },
+      answered,
+    );
+  }
+
+  /**
+   * The customer opened an entry, or one of its buttons (clause 5.6): it's read, the
+   * click is reported, and its link opens under the rules of clause 9.2. True if the
+   * customer is still on the site's page, which now shows what the link opens.
+   */
+  open(messageId: string, button?: 'primary' | 'secondary'): boolean {
+    const entry = this.entries.get(messageId);
+    if (!entry) {
+      return false;
+    }
+    const url = button
+      ? entry.buttons[button === 'primary' ? 0 : 1]?.url
+      : entry.actionUrl;
+    if (button && !url) {
+      return false;
+    }
+    void this.markRead(messageId, true).catch((error: unknown) =>
+      this.deps.log('debug', 'Could not mark an inbox entry read', error),
+    );
+    if (!url) {
+      return false;
+    }
+    this.deps.report({
+      messageId,
+      revision: entry.revision,
+      type: 'clicked',
+      ...(button && { componentId: button }),
+    });
+    if (!mayOpen(url, this.deps.linkSchemes)) {
+      this.deps.log('error', `Inbox link not opened: ${url}`);
+      return false;
+    }
+    if (this.deps.openLink(url)) {
+      return true;
+    }
+    // A link to a part of this page only scrolls to it.
+    const [page, part] = url.split('#');
+    const stays = part !== undefined && page === location.href.split('#')[0];
+    this.deps.leave(url);
+    return stays;
+  }
+
+  private call(
+    method: 'PUT' | 'POST' | 'DELETE',
+    path: string,
+    body?: unknown,
+  ): Promise<{ unreadCount?: number } | undefined> {
+    // Kept alive, so a read made as a link opens isn't lost when the page goes.
+    return this.deps.api.request(method, path, {
+      body,
+      as: this.deps.user(),
+      keepalive: true,
+    });
+  }
+}
+
+/** An entry as the site sees it (the `InboxMessage` type). */
+const toMessage = (entry: InboxEntry, linkSchemes: readonly string[]): InboxMessage => {
+  // A site may put these in its own links: only those the SDK would open itself, never
+  // `javascript:` or a scheme the site didn't list. Each keeps its place, the first being
+  // the primary: a blocked one ends the list rather than move the next one up.
+  const blocked = entry.buttons.findIndex(({ url }) => !mayOpen(url, linkSchemes));
+  const buttons = blocked === -1 ? entry.buttons : entry.buttons.slice(0, blocked);
+  return {
+    messageId: entry.messageId,
+    dispatchId: entry.dispatchId,
+    title: entry.title,
+    ...(entry.body !== undefined && { body: entry.body }),
+    ...(entry.iconUrl !== undefined && { iconUrl: entry.iconUrl }),
+    ...(entry.imageUrl !== undefined && { imageUrl: entry.imageUrl }),
+    ...(entry.actionUrl !== undefined &&
+      mayOpen(entry.actionUrl, linkSchemes) && { actionUrl: entry.actionUrl }),
+    ...(buttons.length > 0 && { buttons: buttons.map((button) => ({ ...button })) }),
+    sentAt: new Date(entry.sentAt).toISOString(),
+    read: entry.read,
+    // Entries saved before Kirora sent it can't be deleted until it does.
+    deletable: entry.deletable === true,
+  };
+};

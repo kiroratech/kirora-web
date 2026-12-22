@@ -32,6 +32,21 @@
           'setTrackingConsent',
           'addNotificationClickListener',
           'removeNotificationClickListener',
+          'addInAppListener',
+          'removeInAppListener',
+          'pauseInApp',
+          'resumeInApp',
+          'showMessage',
+          'openInbox',
+          'closeInbox',
+          'setInboxTheme',
+          'addInboxListener',
+          'removeInboxListener',
+          'markInboxMessageRead',
+          'markAllInboxMessagesRead',
+          'fetchNextInboxPage',
+          'deleteInboxMessage',
+          'openInboxMessage',
         ].forEach(function (method) {
           kirora[method] = function () {
             kirora.push([method, Array.prototype.slice.call(arguments), held()]);

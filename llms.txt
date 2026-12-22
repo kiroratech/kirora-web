@@ -239,6 +239,48 @@ and pass its id as `push: { pushAppId: '…' }`; otherwise `push: true` is enoug
    the client: `kirora.addNotificationClickListener((data) => …)`. `data` holds the
    string values the sender put in the push's `data`.
 
+## Step 7b (ask first): in-app messages
+
+In-app messages are on by default whenever the workspace has them turned on, and appear
+only while a user is signed in, unless `inApp: { visitors: true }` is set. Ask whether
+the developer wants them. If not, add
+`inApp: false` to the options in step 3. If so:
+- For a single-page app, add `handleDeepLink: (url) => { … return true; }` to move to
+  the link's route with the app's router, answering `true` only when it did.
+- If the site sets a CSP, add the message image addresses to `img-src`, video file
+  addresses to `media-src`, and `https://www.youtube-nocookie.com` and
+  `https://player.vimeo.com` to `frame-src` for YouTube and Vimeo videos.
+- Use `pauseInApp()` and `resumeInApp()` around pages where nothing should interrupt,
+  such as checkout.
+- For a help link or button that shows a particular message, call
+  `showMessage(campaignId)` with the campaign id the developer gives, or link to a page
+  with `?kirora_message=<campaignId>`. Only campaigns set to show on demand in Kirora
+  work.
+- Ask where inline messages and tooltips should appear. Mark a place for inline
+  messages with `data-kirora-placement="<id>"` on an empty element, and an element for
+  tooltips with `data-kirora-element="<id>"`. Use the ids the developer gives; don't
+  invent them.
+- Leave `allowCustomHtml` off unless the developer asks for custom HTML messages.
+- Set `inApp: { visitors: true }` only if the developer asks for messages to visitors who
+  haven't signed in. They need the visitor's tracking consent, and the SDK then keeps a
+  visitor token in a root-domain cookie: tell the developer to list it in their cookie
+  notice.
+- With hot reload (Vite, Next dev), destroy the old client when the module reloads, for
+  example `import.meta.hot?.dispose(() => kirora.destroy())`.
+- Ask where the inbox bell should go. Mark it with an empty `<span data-kirora-inbox>`
+  in the header. If the developer has their own button, set `inboxButton: false`, show
+  the count from `kirora.addInboxListener(({ unreadCount }) => …)` and call
+  `kirora.openInbox()` on click.
+- For an inbox page of the site's own (such as /notifications), add an element marked
+  `data-kirora-inbox-list` with a height, for example
+  `<div data-kirora-inbox-list style="height: 600px"></div>`. The SDK draws the list
+  inside it. Don't build a list with `getInboxMessages()` unless the developer needs a
+  different layout.
+- The inbox looks as the workspace's theme in Kirora says. If the developer wants it to
+  match their site differently, set `inboxTheme` (colours, `fontFamily`, `baseFontSize`,
+  `borderRadius`, `panelWidth`, `shadow`, `mode`). If the site has its own dark-mode
+  switch, call `kirora.setInboxTheme({ ...theme, mode: 'dark' })` when it changes.
+
 ## Step 8: check it works
 
 1. Type-check and build the app.

@@ -147,3 +147,48 @@ it('adds a click listener queued before the SDK loaded', async () => {
   expect(listeners.has(listener)).toBe(true);
   kirora.destroy();
 });
+
+it('goes on past a queued showMessage(), which waits until a user signs in', async () => {
+  const server = fakeKirora();
+  const snippet = loaderSnippet({ clientKey: 'kirora_pk_a', trackSessions: false }, [
+    ['showMessage', 'welcome'],
+    ['identify', tokenFor('alice')],
+    ['track', 'Alice Event'],
+  ]);
+
+  vi.resetModules();
+  // As in a browser before anyone signs in: it settles only once a message shows.
+  const { Kirora: Sdk } = await import('../src/kirora.js');
+  vi.spyOn(Sdk.prototype, 'showMessage').mockReturnValue(new Promise(() => undefined));
+  vi.stubGlobal('window', globalThis);
+  vi.stubGlobal('kirora', snippet);
+  await import('../src/cdn.js');
+  const kirora = await replayed();
+  await kirora.flush();
+
+  expect(batches(server.requests)).toEqual([['alice', ['Alice Event']]]);
+  kirora.destroy();
+});
+
+it('pauses messages at once, though an identify() queued before is still under way', async () => {
+  fakeKirora();
+  const snippet = loaderSnippet(
+    {
+      clientKey: 'kirora_pk_a',
+      logLevel: 'none',
+      // The site's server is slow to answer.
+      fetchUserToken: () => new Promise(() => undefined),
+    },
+    [['identify'], ['pauseInApp']],
+  );
+  vi.resetModules();
+  const { Kirora: Sdk } = await import('../src/kirora.js');
+  const pause = vi.spyOn(Sdk.prototype, 'pauseInApp');
+  vi.stubGlobal('window', globalThis);
+  vi.stubGlobal('kirora', snippet);
+  await import('../src/cdn.js');
+  expect(pause).toHaveBeenCalledTimes(1);
+  // And one the page makes while the queue is still being replayed.
+  snippet.push(['pauseInApp', [], { at: Date.now(), href: '', title: '' }]);
+  expect(pause).toHaveBeenCalledTimes(2);
+});

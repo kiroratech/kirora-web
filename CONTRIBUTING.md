@@ -45,16 +45,17 @@ pnpm build           # writes dist/
 pnpm test            # or pnpm test:watch
 pnpm lint
 pnpm typecheck
-pnpm size            # bundle sizes against their budgets in .size-limit.json
+pnpm size            # bundle sizes against their budgets in .size-limit.js
 pnpm check:package   # publint and Are the Types Wrong against the packed tarball
 pnpm check:consumers # installs the packed tarball with npm, Yarn and pnpm, and uses it
 ```
 
-`pnpm build` writes `dist/index.js` (ES module), `dist/kirora.min.js` (script tag build),
-`dist/kirora-sw.js` and the type declarations, with source maps.
+`pnpm build` writes `dist/index.js` (ES module) with its code-split `dist/chunks/`,
+`dist/kirora.min.js` (script tag build), `dist/kirora-in-app.min.js` (the in-app code the
+script tag build loads), `dist/kirora-sw.js` and the type declarations, with source maps.
 
-`pnpm size` holds the two page bundles to a fixed 20 kB (brotli) ceiling and the service
-worker to 1.7 kB. The SDK loads on customers' pages, so a change that would cross the
+`pnpm size` holds the two page bundles to a fixed 20 kB (brotli) ceiling, the in-app code
+each loads to 45 kB, and the service worker to 1.7 kB. The SDK loads on customers' pages, so a change that would cross the
 ceiling wins its bytes back elsewhere; raising it is a decision, not a fix.
 
 `test/api.test.ts` runs against a real Kirora API when `KIRORA_API_URL`,
@@ -74,6 +75,15 @@ src/
   api/             the /client/v1 transport: headers, timeouts, errors
   events/          the offline queue and batched delivery
   tracking/        events, sessions, page context and lifecycle, consent, installation id
+  in-app/          in-app messages and the inbox, loaded as a file of their own
+    lazy.ts        in the main bundle: loads the rest once it's needed
+    in-app.ts      whoever is here now, a user or a visitor; session.ts is one of them
+    delivery.ts    checks what Kirora sends, so the rest can trust it
+    display.ts     one message on screen: its steps, answers and actions
+    renderer.ts    draws a message in its display mode, with components.ts,
+                   question-controls.ts and media.ts for what's inside it
+    inbox.ts       the inbox's messages; inbox-view.ts draws them
+    dom.ts         elements, colours, fonts and icons, for messages and the inbox
   push/            web push registration and notification taps
     worker/        the service worker, built to dist/kirora-sw.js (own tsconfig)
   storage/         localStorage with its memory fallback, cookies, and every key name
@@ -84,10 +94,16 @@ scripts/           check-package.sh and check-consumers.sh (npm, Yarn and pnpm, 
 llms.txt           the install guide for AI agents, shipped in the package
 ```
 
-Dependencies point one way: `kirora.ts` uses everything; `tracking/`, `events/` and
-`push/` use `api/`, `identity/`, `storage/` and `utils/`, and `tracking/` feeds `events/`; `api/` uses `identity/`; those
-use nothing but `errors.ts`, `types.ts` and `utils/`. Add a public type to `types.ts` and export it from `index.ts`; anything not
+Dependencies point one way: `kirora.ts` uses everything; `tracking/`, `events/`, `push/`
+and `in-app/` use `api/`, `identity/`, `storage/` and `utils/`, and `tracking/` feeds
+`events/`; `api/` uses `identity/`; those use nothing but `errors.ts`, `types.ts` and
+`utils/`. Add a public type to `types.ts` and export it from `index.ts`; anything not
 exported there is internal.
+
+The main bundle may import only `lazy.ts`, `cleanup.ts` and `wanted.ts` from `in-app/`, and
+types: anything else would bring the in-app code to every visitor. In the script-tag build,
+the in-app file has its own copy of the error classes, so tell errors apart with
+`isApiError()` and the others in `errors.ts`, not `instanceof`.
 
 ### Conventions
 

@@ -13,8 +13,9 @@ kirora.track('Plan Upgraded', { plan: 'pro', seats: 5 });
 - Properties are copied as they are when `track()` is called, and must be JSON. An event
   holding something JSON can't (a function, `NaN`, a `Map`, a circular reference) is
   dropped and logged. Dates are sent as ISO strings; `undefined` members are left out.
-- Nothing is sent for a visitor who never signs in: Kirora has no anonymous contacts.
-  Events tracked before sign-in are queued and go as the next user to sign in. Events
+- No events are sent for a visitor who never signs in. (With `inApp: { visitors: true }`,
+  the SDK does tell Kirora which in-app messages a visitor saw, once they consent.) Events
+  tracked before sign-in are queued and go as the next user to sign in. Events
   tracked while a user is signed in only ever go as that user.
 - Don't send secrets or sensitive personal data in properties; use
   [`beforeSend`](#redacting-events) to remove what you can't avoid.

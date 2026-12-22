@@ -51,17 +51,27 @@ export class KiroraApiError extends KiroraError {
   }
 }
 
+/**
+ * @internal `error` is a `KiroraApiError`. Told by its name, not `instanceof`: the
+ * script-tag build's in-app file has its own copy of the class.
+ */
+export function isApiError(error: unknown): error is KiroraApiError {
+  return error instanceof Error && error.name === 'KiroraApiError';
+}
+
+/** @internal `error` is a `UserTokenError`, told by its name (see `isApiError`). */
+export function isUserTokenError(error: unknown): error is UserTokenError {
+  return error instanceof Error && error.name === 'UserTokenError';
+}
+
 /** @internal How long Kirora asked to be left alone (`Retry-After`), or 0. */
 export function retryAfterOf(error: unknown): number {
-  if (error instanceof KiroraApiError && error.retryAfterMs) {
-    return error.retryAfterMs;
-  }
-  return 0;
+  return (isApiError(error) && error.retryAfterMs) || 0;
 }
 
 /** @internal A 401: Kirora refused the credential the call was sent with. */
 export function isTokenRefusal(error: unknown): boolean {
-  return error instanceof KiroraApiError && error.status === 401;
+  return isApiError(error) && error.status === 401;
 }
 
 /**
