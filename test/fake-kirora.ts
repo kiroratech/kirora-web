@@ -161,6 +161,8 @@ export function stubWebPush(subscribing: Promise<void> = Promise.resolve()) {
     serviceWorker: {
       getRegistration: () => Promise.resolve(registration),
       register: () => Promise.resolve(registration),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
     },
   });
   vi.stubGlobal('PushManager', class {});
