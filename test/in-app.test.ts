@@ -1378,6 +1378,89 @@ describe('in-app messages', () => {
     expect(site.connects()).toHaveLength(0);
   });
 
+  /** Signs in with a token the app can renew, and holds back the next one. */
+  function renewable() {
+    let give: ((token: string) => void) | undefined;
+    let asked = 0;
+    return {
+      fetchUserToken: () =>
+        asked++ === 0
+          ? Promise.resolve(tokenFor('alice'))
+          : new Promise<string>((resolve) => (give = resolve)),
+      waiting: () => vi.waitFor(() => expect(give).toBeDefined(), 3000),
+      renew: () => give!(tokenFor('alice', '-2')),
+    };
+  }
+
+  it("leaves the visitor's token out when consent goes while the user's is renewed", async () => {
+    const site = inAppSite();
+    const token = renewable();
+    const { fetchUserToken } = token;
+    const kirora = new Kirora({
+      clientKey: 'kirora_pk_a',
+      logLevel: 'none',
+      fetchUserToken,
+    });
+    clients.push(kirora);
+    const { namespace } = (kirora as unknown as { api: { namespace: string } }).api;
+    const visitor = `h.${btoa(JSON.stringify({ vid: 'one' }))}.s`;
+    localStorage.setItem(`kirora:visitor:${namespace}`, visitor);
+    site.connectStatuses.push(401);
+    await kirora.identify();
+    await token.waiting();
+    expect(site.connects().map(({ body }) => body.visitorToken)).toEqual([visitor]);
+
+    kirora.setTrackingConsent(false);
+    token.renew();
+
+    await vi.waitFor(() => expect(site.connects()).toHaveLength(2));
+    expect(site.connects()[1]!.body).not.toHaveProperty('visitorToken');
+  });
+
+  it('starts no report or event call cancelled while the token was renewed', async () => {
+    const site = inAppSite();
+    const token = renewable();
+    const { fetchUserToken } = token;
+    const kirora = new Kirora({
+      clientKey: 'kirora_pk_a',
+      logLevel: 'none',
+      fetchUserToken,
+    });
+    clients.push(kirora);
+    await kirora.identify();
+    await vi.waitFor(() => expect(site.connects()).toHaveLength(1));
+    site.stream('connected', {
+      streamId: 'str_1',
+      serverTime: new Date().toISOString(),
+      unchanged: false,
+    });
+    site.reportsDown = 401;
+    site.stream('delivery', signInModal());
+    await vi.waitFor(() => expect(screen.drawn).toHaveLength(1));
+    screen.drawn[0]!.handlers.inView(true);
+    await token.waiting();
+    kirora.track('Pricing Viewed');
+    const flushed = kirora.flush();
+    await aMoment();
+    // A browser's fetch() makes no call when its signal is already aborted.
+    const started: string[] = [];
+    const answer = fetch;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      if (init.signal?.aborted) {
+        return Promise.reject(new DOMException('', 'AbortError'));
+      }
+      started.push(new URL(url).pathname);
+      return answer(url, init);
+    });
+
+    kirora.setTrackingConsent(false);
+    token.renew();
+    await flushed;
+    await aMoment();
+
+    expect(started).toEqual([]);
+  });
+
   it('lets another tab connect while this one waits for a page with something to show', async () => {
     const site = inAppSite();
     vi.stubGlobal('navigator', { onLine: true, locks: fakeLocks() });

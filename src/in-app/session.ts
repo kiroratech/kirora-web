@@ -707,22 +707,20 @@ export class Session {
       try {
         this.placements.find();
         this.connectHref = location.href;
-        // Handed over only while tracking consent, which it needed, still stands.
-        // Still the one stored: another tab may have handed it over already.
-        const visitorToken =
-          this.deps.trackingAllowed() && this.visitorTokenStored()
-            ? this.adoptVisitorToken
-            : undefined;
         const response = await this.deps.api.openStream(
           '/in-app/connect',
-          {
+          () => ({
             sdk: this.placements.sdkDetails(),
             stateVersion: this.stateVersion,
             ...(user.visitor
               ? { visit: visitNow(this.deps.siteStorage, this.deps.api.namespace) }
               : {}),
-            ...(visitorToken ? { visitorToken } : {}),
-          },
+            // Handed over only while tracking consent, which it needed, still stands, and
+            // it's still the one stored: another tab may have handed it over already.
+            ...(this.deps.trackingAllowed() && this.visitorTokenStored()
+              ? { visitorToken: this.adoptVisitorToken }
+              : {}),
+          }),
           user,
           attempt.signal,
         );

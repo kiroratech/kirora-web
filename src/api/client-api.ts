@@ -103,11 +103,12 @@ export class ClientApi {
    * Opens a server-sent event stream as `user`, and answers the response for its body to
    * be read. The timeout covers only the wait for the answer to start: the stream stays
    * open until `signal` aborts it or Kirora ends it. On a 401 it asks for a fresh token
-   * once, as `request()` does.
+   * once, as `request()` does. `body` is asked for as each call goes, since a token may be
+   * waited for first, and what may be sent can change meanwhile.
    */
   async openStream(
     path: string,
-    body: unknown,
+    body: () => unknown,
     user: SignedInUser,
     signal: AbortSignal,
   ): Promise<Response> {
@@ -121,7 +122,7 @@ export class ClientApi {
       let response: Response;
       try {
         response = await withTimeout(
-          fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal }),
+          fetch(url, { method: 'POST', headers, body: JSON.stringify(body()), signal }),
           REQUEST_TIMEOUT_MS,
         );
       } catch (error) {
