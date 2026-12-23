@@ -3,6 +3,7 @@
 // that draws and runs them can trust them. What this SDK can't draw is replaced by its
 // fallback, or the delivery is unsupported (clause 13.3).
 
+import type { Log } from '../utils/log.js';
 import { utf8Length } from '../utils/utf8.js';
 
 /** The highest format this SDK draws, sent at Connect (clause 13.1). */
@@ -2011,28 +2012,36 @@ const MAX_ENTRY_BYTES = 2048;
 
 /**
  * Checks an inbox delivery as received (clause 5.6): its format, its words within the
- * limits, and none of what only a message on screen has. Undefined when it can't be held.
+ * limits, and none of what only a message on screen has. Undefined when it can't be held,
+ * with the reason logged: never the message's words.
  */
 export function checkInboxEntry(
   raw: unknown,
   read: unknown,
   deletable: unknown,
+  log: Log,
 ): InboxEntry | undefined {
+  let messageId = 'with no valid id';
+  const leaveOut = (reason: string) => {
+    log('debug', `Inbox message ${messageId} left out: ${reason}`);
+    return undefined;
+  };
   try {
     const json = object(typeof raw === 'string' ? JSON.parse(raw) : raw);
+    messageId = id(json.messageId);
     if (string(json.format).split('.')[0] !== FORMAT.split('.')[0]) {
-      return undefined;
+      return leaveOut('its format is not supported');
     }
     const display = object(json.display);
     if (
       display.mode !== 'inbox' ||
       ['steps', 'theme', 'pageRules', 'animation', 'trigger'].some((name) => name in json)
     ) {
-      return undefined;
+      return leaveOut('it is not an inbox message');
     }
     const link = (value: unknown) => string(value, 2048, 1);
     const entry: InboxEntry = {
-      messageId: id(json.messageId),
+      messageId,
       dispatchId: id(json.dispatchId),
       revision: integer(json.revision, 1),
       expiresAt: Date.parse(string(json.expiresAt)),
@@ -2062,16 +2071,15 @@ export function checkInboxEntry(
       entry.iconUrl,
       entry.actionUrl,
     ].concat(entry.buttons.flatMap(({ title, url }) => [title, url]));
-    if (
-      Number.isNaN(entry.expiresAt) ||
-      Number.isNaN(entry.sentAt) ||
-      utf8Length(words.join('')) > MAX_ENTRY_BYTES
-    ) {
-      return undefined;
+    if (utf8Length(words.join('')) > MAX_ENTRY_BYTES) {
+      return leaveOut('it is too large');
+    }
+    if (Number.isNaN(entry.expiresAt) || Number.isNaN(entry.sentAt)) {
+      invalid();
     }
     return entry;
   } catch {
-    return undefined;
+    return leaveOut('it is not valid');
   }
 }
 

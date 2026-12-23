@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Inbox } from '../src/in-app/inbox.js';
 
 /** An entry as Kirora sends it, `m1` being older than `m2`. */
@@ -52,6 +52,7 @@ function connected(
       ),
   };
   const nothing = () => undefined;
+  const log = vi.fn();
   const inbox = new Inbox({
     api,
     user: () => ({}),
@@ -59,7 +60,7 @@ function connected(
     openLink: () => true,
     leave: nothing,
     report: nothing,
-    log: nothing,
+    log,
     changed: nothing,
     now: () => Date.now(),
     retry: () => false,
@@ -71,7 +72,7 @@ function connected(
     inbox.unreadCount,
     ...inbox.list().map(({ messageId, read }) => `${messageId} ${read ? 'read' : 'new'}`),
   ];
-  return { inbox, calls, shown };
+  return { inbox, calls, shown, log };
 }
 
 const quietly = (call: Promise<void>) => void call.catch(() => undefined);
@@ -117,5 +118,48 @@ describe('the inbox, with changes still unanswered', () => {
       await (refused ? calls[0]!.refuse() : calls[0]!.answer());
       expect(shown()).toEqual([1, 'm4 new']);
     }
+  });
+});
+
+describe('the debug log', () => {
+  it('says why a message is left out, live or from an older page, without its words', async () => {
+    const { inbox, calls, shown, log } = connected([entry(9)], 1, 'older');
+    const changed = (n: number, delivery: object, display: object = {}) => {
+      const made = entry(n);
+      Object.assign(made.delivery, delivery);
+      Object.assign(made.delivery.display, display);
+      return made;
+    };
+    log.mockClear();
+    inbox.receive(changed(1, { format: '9.0' }));
+    inbox.receive(changed(2, { expiresAt: '2020-01-01T00:00:00Z' }));
+    const page = inbox.fetchNextPage();
+    await calls[0]!.answer([
+      changed(3, {}, { title: 7 }),
+      changed(4, {}, { body: 'Secret '.repeat(400) }),
+      null,
+    ]);
+    await page;
+    expect(log.mock.calls).toEqual([
+      ['debug', 'Inbox message m1 left out: its format is not supported'],
+      ['debug', 'Inbox message m2 left out: it has expired'],
+      ['debug', 'Inbox message m3 left out: it is not valid'],
+      ['debug', 'Inbox message m4 left out: it is too large'],
+      ['debug', 'Inbox message with no valid id left out: it is not valid'],
+    ]);
+    expect(shown()).toEqual([1, 'm9 new']);
+  });
+
+  it("says when the workspace's inbox theme can't be read", () => {
+    const { inbox, log } = connected([], 0);
+    log.mockClear();
+    inbox.connected({
+      unchanged: true,
+      inbox: { settings: {}, theme: { colors: 'red' } },
+    });
+    expect(log).toHaveBeenCalledWith(
+      'debug',
+      expect.stringContaining('inbox settings are not valid'),
+    );
   });
 });

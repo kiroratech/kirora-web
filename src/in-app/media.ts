@@ -332,8 +332,9 @@ export function drawVideo(
     !prefersReducedMotion() &&
     connection?.saveData !== true
       ? new IntersectionObserver(
-          ([entry]) => {
-            if (entry!.intersectionRatio < 0.5) {
+          (entries) => {
+            // The latest: a busy page is told several at once.
+            if (entries[entries.length - 1]!.intersectionRatio < 0.5) {
               pause();
             } else if (!customerPaused && document.visibilityState === 'visible') {
               start(true);

@@ -3731,6 +3731,28 @@ describe('in-app messages', () => {
     kirora.destroy();
   });
 
+  it('completes a submitted survey before a push prompt that follows showMessage', async () => {
+    const site = inAppSite();
+    const kirora = await signedIn(site, { push: {} });
+    vi.spyOn(
+      (kirora as unknown as { push: { requestPermission(): unknown } }).push,
+      'requestPermission',
+    ).mockReturnValue(new Promise(() => undefined));
+    site.stream('delivery', signInModal());
+    await vi.waitFor(() => expect(screen.drawn).toHaveLength(1));
+    await stepSettled();
+    screen.drawn[0]!.handlers.activate('secure', [
+      { type: 'submit' },
+      { type: 'showMessage' },
+      { type: 'requestPushPermission', marketingConsent: false },
+    ] as never);
+    // The prompt is still open.
+    await vi.waitFor(() =>
+      expect(site.reports().map(({ type }) => type)).toContain('completed'),
+    );
+    kirora.destroy();
+  });
+
   it('waits for the push prompt before closing by itself, so the actions after it run', async () => {
     const site = inAppSite();
     const handleInAppAction = vi.fn();

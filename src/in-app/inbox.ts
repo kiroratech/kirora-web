@@ -157,6 +157,7 @@ export class Inbox {
         confirmed.gone = true;
       }
       this.entries.delete(messageId);
+      this.deps.log('debug', `Inbox message ${messageId} left out: it has expired`);
     }
     return next;
   }
@@ -188,6 +189,11 @@ export class Inbox {
     const settings = checkInboxSettings(data.inbox);
     if (settings) {
       this.settings = settings;
+    } else if (data.inbox !== undefined) {
+      this.deps.log(
+        'debug',
+        "The workspace's inbox settings are not valid: the last valid ones, or the SDK's own, are used",
+      );
     }
     if (data.unchanged !== true) {
       this.incoming = new Map();
@@ -250,9 +256,13 @@ export class Inbox {
 
   /** An `inbox` event: an entry at Connect, or a new one later. */
   receive(data: Record<string, unknown>): void {
-    const entry = checkInboxEntry(data.delivery, data.read, data.deletable);
+    const entry = checkInboxEntry(
+      data.delivery,
+      data.read,
+      data.deletable,
+      this.deps.log,
+    );
     if (!entry) {
-      this.deps.log('debug', 'An inbox entry was left out: it is not valid');
       return;
     }
     const known = this.entries.get(entry.messageId);
@@ -409,7 +419,7 @@ export class Inbox {
     this.nextCursor = typeof next === 'string' ? next : null;
     for (const data of Array.isArray(page) ? page : []) {
       const raw = Object(data) as Record<string, unknown>;
-      const entry = checkInboxEntry(raw.delivery, raw.read, raw.deletable);
+      const entry = checkInboxEntry(raw.delivery, raw.read, raw.deletable, this.deps.log);
       const change = entry && this.fetchChanges.get(entry.messageId);
       // What the stream already holds is as new as it gets.
       if (!entry || this.entries.has(entry.messageId) || change === 'deleted') {

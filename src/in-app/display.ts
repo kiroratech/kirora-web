@@ -419,6 +419,7 @@ export class Display {
         if (
           after.submitted &&
           (after.dismiss ||
+            after.followOn ||
             rest.some(({ type }) => type === 'dismiss' || type === 'showMessage'))
         ) {
           this.complete(undefined);
