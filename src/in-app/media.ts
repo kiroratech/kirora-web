@@ -18,9 +18,13 @@ const ACTIVATION_MS = 5_000;
 const BRIDGE_SCRIPT =
   'window.kirora={perform:function(a){parent.postMessage({kirora:"perform",action:a},"*")}};' +
   'addEventListener("load",function(){var r=!1,w=innerWidth,e=document.documentElement,' +
-  's=function(){var h=0;document.querySelectorAll("*").forEach(function(n){' +
-  'h=Math.max(h,n.getBoundingClientRect().bottom+scrollY)});' +
-  'parent.postMessage({kirora:"height",height:Math.min(e.scrollHeight,Math.ceil(h)),resized:r},"*")};s();' +
+  // What a closed section or a clipping box hides takes no room. The page's own overflow
+  // is the frame's.
+  'm=function(n){var h=n.getBoundingClientRect().bottom+scrollY;' +
+  'if(n===e||n===document.body||getComputedStyle(n).overflowY==="visible"&&(n.tagName!=="DETAILS"||n.open))' +
+  'for(var c=n.firstElementChild;c;c=c.nextElementSibling)h=Math.max(h,m(c));return h},' +
+  's=function(){' +
+  'parent.postMessage({kirora:"height",height:Math.min(e.scrollHeight,Math.ceil(m(e))),resized:r},"*")};s();' +
   'addEventListener("resize",function(){r=w===(w=innerWidth);' +
   'requestAnimationFrame(function(){setTimeout(function(){r=!1})})});' +
   'if(window.ResizeObserver)new ResizeObserver(s).observe(e)});';
