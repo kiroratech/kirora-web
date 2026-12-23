@@ -94,7 +94,8 @@ latest registration failed, or the browser dropped its subscription). If registr
 failed because the browser was offline, it's tried again when the browser is back online.
 
 `setPushEnabled(false)` detaches the browser (retried in the background, as `logout()`'s
-is) and cancels its subscription. `setPushEnabled(true)`, or answering
+is) and cancels its subscription. The choice is saved at once: if the page closes before
+the browser is detached, the next page load or sign-in finishes it. `setPushEnabled(true)`, or answering
 `requestPushPermission()` with `granted`, registers it again, without prompting. Neither is
 marketing consent.
 

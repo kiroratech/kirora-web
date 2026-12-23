@@ -183,6 +183,7 @@ export class Kirora {
     }
     // A detachment an earlier page left still being retried carries on.
     this.push.resumePendingDetach();
+    void this.push.finishTurningOff();
 
     // Server rendering: nothing to watch, and nothing happens until identify().
     if (typeof document !== 'undefined') {
@@ -758,9 +759,11 @@ export class Kirora {
     if (this.destroyed) {
       return;
     }
+    // Saved first: the page may close before a sign-in under way ends.
+    this.push.saveChoice(enabled === true);
     await this.identity.settled();
     try {
-      await this.push.setEnabled(enabled === true);
+      await this.push.applyChoice();
     } catch (error) {
       this.log('error', `Couldn't turn push ${enabled === true ? 'on' : 'off'}`, error);
     }

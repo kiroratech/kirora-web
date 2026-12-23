@@ -50,7 +50,13 @@ type InboxDependencies = {
  * Whether Kirora holds an entry read, or not at all (`gone`), as last heard, while calls
  * about it are unanswered.
  */
-type ConfirmedState = { read: boolean; gone?: boolean; at: number; unanswered: number };
+type ConfirmedState = {
+  read: boolean;
+  gone?: boolean;
+  at: number;
+  unanswered: number;
+  expiresAt: number;
+};
 
 /** What an entry adds to the count: 1 while it's unread and still there. */
 const unreadWeight = ({ read, gone }: { read: boolean; gone?: boolean }): number =>
@@ -87,6 +93,13 @@ export class Inbox {
   private connectChanges = new Map<string, boolean | 'deleted'>();
   /** When the full Connect whose entries are arriving began. */
   private connectedAt = 0;
+  /** By message that came live since then, when it did: all marked read later includes it. */
+  private readonly cameLive = new Map<string, number>();
+  /**
+   * What the answers that come meanwhile do, kept until `ready`: only the entries say
+   * whether the new count includes a change.
+   */
+  private answeredEarly: (() => void)[] = [];
   private stopped = false;
   /** Wakes when the next entry expires. */
   private expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -159,6 +172,13 @@ export class Inbox {
       this.entries.delete(messageId);
       this.deps.log('debug', `Inbox message ${messageId} left out: it has expired`);
     }
+    // Those being deleted here expire too.
+    for (const [messageId, confirmed] of this.confirmed) {
+      if (!this.entries.has(messageId) && confirmed.expiresAt <= now) {
+        this.count = Math.max(0, this.count - unreadWeight(confirmed));
+        confirmed.gone = true;
+      }
+    }
     return next;
   }
 
@@ -198,6 +218,14 @@ export class Inbox {
     if (data.unchanged !== true) {
       this.incoming = new Map();
       this.connectChanges.clear();
+      this.cameLive.clear();
+      // What was changed here and is still unanswered stays as the customer sees it.
+      this.confirmed.forEach((_, messageId) =>
+        this.connectChanges.set(
+          messageId,
+          this.entries.get(messageId)?.read ?? 'deleted',
+        ),
+      );
       // The newest entries only: older ones are fetched again when they're wanted.
       this.nextCursor =
         typeof data.inboxNextCursor === 'string' ? data.inboxNextCursor : null;
@@ -207,6 +235,7 @@ export class Inbox {
       }
     } else {
       this.incoming = undefined;
+      this.settleEarly();
     }
     this.changed();
   }
@@ -217,6 +246,15 @@ export class Inbox {
    */
   ready(): void {
     if (this.incoming) {
+      // Not sent again, so not in the new count as something still to take off.
+      for (const [messageId, confirmed] of this.confirmed) {
+        if (
+          !this.incoming.has(messageId) &&
+          (this.changeIds.get(messageId) ?? 0) < this.connectedAt
+        ) {
+          confirmed.gone = true;
+        }
+      }
       for (const [messageId, change] of this.connectChanges) {
         const entry = this.incoming.get(messageId);
         if (change === 'deleted') {
@@ -227,15 +265,20 @@ export class Inbox {
       }
       for (const entry of this.incoming.values()) {
         if (!this.connectChanges.has(entry.messageId)) {
-          this.readWithAll(entry, this.connectedAt);
+          this.readWithAll(entry, this.cameLive.get(entry.messageId) ?? this.connectedAt);
         }
       }
       this.connectChanges.clear();
       this.entries = this.incoming;
       this.incoming = undefined;
       this.loaded = true;
+      this.settleEarly();
       this.changed();
     }
+  }
+
+  private settleEarly(): void {
+    this.answeredEarly.splice(0).forEach((settle) => settle());
   }
 
   /** Kirora was reached (`true`), or the stream to it is down. */
@@ -266,15 +309,25 @@ export class Inbox {
       return;
     }
     const known = this.entries.get(entry.messageId);
-    const before = known ? unreadWeight(this.confirmed.get(entry.messageId) ?? known) : 0;
-    this.confirm(entry.messageId, entry.read, ++this.lastChangeId);
-    if (this.incoming) {
-      this.incoming.set(entry.messageId, entry);
-      return;
-    }
+    const confirmed = this.confirmed.get(entry.messageId);
     // Kirora's count of the whole inbox comes with every new entry but those at Connect.
     const { unreadCount } = data;
     const given = typeof unreadCount === 'number';
+    if (this.incoming) {
+      // As the new count has it. The answer to a change still unanswered is newer.
+      if (confirmed) {
+        confirmed.read = entry.read;
+        confirmed.gone = false;
+      }
+      this.incoming.set(entry.messageId, entry);
+      if (given) {
+        this.setCount(unreadCount, ++this.lastChangeId);
+        this.cameLive.set(entry.messageId, this.lastChangeId);
+      }
+      return;
+    }
+    const before = known ? unreadWeight(confirmed ?? known) : 0;
+    this.confirm(entry.messageId, entry.read, ++this.lastChangeId);
     if (given) {
       this.setCount(unreadCount, this.lastChangeId);
     }
@@ -511,9 +564,14 @@ export class Inbox {
    * it's answered.
    */
   private claim(entries: InboxEntry[], changeId: number): () => void {
-    for (const { messageId, read } of entries) {
+    for (const { messageId, read, expiresAt } of entries) {
       const at = this.changeIds.get(messageId) ?? 0;
-      const confirmed = this.confirmed.get(messageId) ?? { read, at, unanswered: 0 };
+      const confirmed = this.confirmed.get(messageId) ?? {
+        read,
+        at,
+        unanswered: 0,
+        expiresAt,
+      };
       this.changeIds.set(messageId, changeId);
       confirmed.unanswered++;
       this.confirmed.set(messageId, confirmed);
@@ -559,18 +617,25 @@ export class Inbox {
     this.latest = changeId;
     this.unanswered++;
     let answer: { unreadCount?: number } | undefined;
-    let shown: number;
     try {
       answer = await send();
-      shown = this.unreadCount;
-      done();
     } catch (error) {
       undo();
-      throw error;
-    } finally {
       this.unanswered--;
       answered();
+      throw error;
     }
+    const settle = () => {
+      done();
+      this.unanswered--;
+      answered();
+    };
+    if (this.incoming) {
+      this.answeredEarly.push(settle);
+      return;
+    }
+    const shown = this.unreadCount;
+    settle();
     if (
       typeof answer?.unreadCount === 'number' &&
       changeId === this.latest &&
@@ -624,13 +689,13 @@ export class Inbox {
         this.readingAll--;
         readAll.answered = true;
         this.confirmed.forEach((_, messageId) => this.confirm(messageId, true, changeId));
-        // All that's left unread, unless Kirora has counted since: what came after.
-        if (this.countChangeId < changeId) {
-          this.count = 0;
-          this.entries.forEach((entry, messageId) => {
-            this.count += unreadWeight(this.confirmed.get(messageId) ?? entry);
-          });
-        }
+        // All that's left unread is what came after. A count Kirora gave since may have
+        // been made before it marked them read.
+        this.count = 0;
+        this.confirmed.forEach((held) => (this.count += unreadWeight(held)));
+        this.entries.forEach((entry, messageId) => {
+          this.count += this.confirmed.has(messageId) ? 0 : unreadWeight(entry);
+        });
       },
       answered,
     );

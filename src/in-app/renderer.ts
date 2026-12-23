@@ -1009,6 +1009,14 @@ export function drawMessage(
       } else if (progress) {
         // 16 is its margin below.
         reserveSpace(progress, beside, above - 16, progress.style.textAlign === 'center');
+      } else if (first && align !== 'stretch' && isBadge(first)) {
+        // As wide as its words, it stays so: moved aside whole, as above.
+        reserveSpace(
+          element.firstElementChild as HTMLElement,
+          beside,
+          above - (rest.length > 0 ? (component.gap ?? 0) : gap),
+          align === 'center',
+        );
       } else if (first) {
         keepClear(
           first,

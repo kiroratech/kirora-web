@@ -74,10 +74,10 @@ export type KiroraOptions = {
    */
   handleDeepLink?: (url: string) => boolean;
   /**
-   * Schemes an in-app message's links may open besides `https`, such as `mailto`, as
-   * registered on your source in Kirora. A link with another scheme isn't opened, and
-   * the message's later actions don't run. `http`, `javascript`, `data`, `file`, `blob`,
-   * `content` and `intent` are never opened, even if listed.
+   * Schemes an in-app message's links may open besides `https`, such as `mailto`. A link
+   * with another scheme isn't opened, and the message's later actions don't run. `http`,
+   * `javascript`, `data`, `file`, `blob`, `content` and `intent` are never opened, even
+   * if listed.
    */
   linkSchemes?: string[];
   /**

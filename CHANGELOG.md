@@ -149,6 +149,9 @@ workspace doesn't use in-app messages yet; it then stops until the tab closes. S
   something other than Kirora refuses the request, such as a Wi-Fi sign-in page.
 - A push registration that failed while offline is tried again when the browser comes
   back online, instead of waiting for the next `identify()`.
+- `setPushEnabled()` saves the choice at once, so closing the page during a sign-in no
+  longer loses it, and the next page finishes turning push off. Of several quick calls,
+  the last one wins.
 - Calling `requestPushPermission()` or `setPushEnabled(true)` during `logout()` no
   longer registers the user who is signing out.
 

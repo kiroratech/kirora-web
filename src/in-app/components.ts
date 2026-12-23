@@ -133,6 +133,15 @@ type Button = Extract<Component, { type: 'button' }>;
 const isButton = (component: Component): component is Button =>
   component.type === 'button';
 
+/** Whether all it holds has a width of its own: a video or a progress bar has none. */
+const hugsContent = (component: Component): boolean =>
+  component.type === 'text' ||
+  (component.type === 'button' && component.width !== 'fill') ||
+  (component.type === 'image' && typeof component.displayWidth === 'number') ||
+  ((component.type === 'row' || component.type === 'column') &&
+    component.width !== 'fill' &&
+    component.children.every(hugsContent));
+
 /** A link with nothing drawn round it and no padding of its own. */
 const isPlainLink = (component: Component): boolean =>
   isButton(component) &&
@@ -215,7 +224,7 @@ export function drawComponents(
   function applySize(
     element: HTMLElement,
     parent: 'row' | 'column' | 'stack',
-    width: Size,
+    width: Size | undefined,
     height?: Size,
   ): void {
     const s = element.style;
@@ -362,7 +371,9 @@ export function drawComponents(
           overflow: component.borderRadius ? 'hidden' : undefined,
           ...boxStyle(component),
         });
-        applySize(element, parent, component.width ?? 'fill', component.height);
+        // One with no width of its own sits in a column at that column's `align`.
+        const own = parent === 'column' && hugsContent(component) ? undefined : 'fill';
+        applySize(element, parent, component.width ?? own, component.height);
         component.children.forEach((child, index) => {
           const drawn = draw(child, component.type);
           // Flexbox gap needs Chrome 84, so the space goes before each child but the first.

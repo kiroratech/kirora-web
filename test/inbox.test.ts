@@ -119,6 +119,132 @@ describe('the inbox, with changes still unanswered', () => {
       expect(shown()).toEqual([1, 'm4 new']);
     }
   });
+
+  it('keeps the count of a mark of all as read when a message comes before its answer', async () => {
+    for (const told of [false, true]) {
+      const { inbox, calls, shown } = connected([entry(3), entry(2), entry(1)], 3);
+      quietly(inbox.markAllRead());
+      inbox.receive({ ...entry(4), unreadCount: 4 });
+      expect(inbox.unreadCount).toBe(1);
+      const change = { messageIds: ['m1', 'm2', 'm3'], read: true, unreadCount: 1 };
+      if (told) {
+        inbox.state(change);
+      }
+      await calls[0]!.answer({ unreadCount: 1 });
+      expect(shown()).toEqual([1, 'm4 new', 'm3 read', 'm2 read', 'm1 read']);
+      inbox.state(change);
+      expect(inbox.unreadCount).toBe(1);
+    }
+  });
+
+  it('leaves a message unread that comes as Kirora connects, after all were marked read', async () => {
+    for (const early of [true, false]) {
+      const { inbox, calls, shown } = connected([entry(5), entry(4)], 2);
+      inbox.connected({ unreadCount: 2, inboxNextCursor: null, inbox: {} });
+      inbox.receive({ ...entry(6), unreadCount: 3 });
+      quietly(inbox.markAllRead());
+      inbox.receive({ ...entry(7), unreadCount: 4 });
+      if (early) {
+        await calls[0]!.answer({ unreadCount: 1 });
+      }
+      [entry(5), entry(4)].forEach((each) => inbox.receive(each));
+      inbox.ready();
+      if (!early) {
+        await calls[0]!.answer({ unreadCount: 1 });
+      }
+      expect(shown()).toEqual([1, 'm7 new', 'm6 read', 'm5 read', 'm4 read']);
+    }
+  });
+
+  it('counts a message that came after all were marked read, its deletion refused or not', async () => {
+    for (const refused of [true, false]) {
+      const { inbox, calls, shown } = connected([entry(5)], 1);
+      quietly(inbox.markAllRead());
+      inbox.receive({ ...entry(6), unreadCount: 2 });
+      quietly(inbox.remove('m6'));
+      await calls[0]!.answer({ unreadCount: 1 });
+      expect(shown()).toEqual([0, 'm5 read']);
+      await (refused ? calls[1]!.refuse() : calls[1]!.answer());
+      expect(shown()).toEqual(refused ? [1, 'm6 new', 'm5 read'] : [0, 'm5 read']);
+      // Without a count of its own, it adds one to the count held.
+      inbox.receive(entry(7));
+      expect(inbox.unreadCount).toBe(refused ? 2 : 1);
+    }
+  });
+
+  it('takes a message off once when it expires before its deletion is answered', async () => {
+    for (const refused of [true, false]) {
+      const soon = entry(5);
+      soon.delivery.expiresAt = new Date(Date.now() + 30).toISOString();
+      const { inbox, calls, shown } = connected([soon, entry(4)], 2);
+      quietly(inbox.remove('m5'));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      inbox.receive({ ...entry(6), unreadCount: 2 });
+      expect(inbox.unreadCount).toBe(2);
+      await (refused ? calls[0]!.refuse() : calls[0]!.answer());
+      expect(shown()).toEqual([2, 'm6 new', 'm4 new']);
+    }
+  });
+
+  describe.each(['before its entry', 'after ready'])(
+    'when Kirora connects again, and the answer comes %s',
+    (when) => {
+      /** Connects again with `sent`, the call answered before them or after `ready`. */
+      async function again(
+        { inbox, calls }: ReturnType<typeof connected>,
+        sent: ReturnType<typeof entry>[],
+        unreadCount: number,
+        cursor: string | null = null,
+      ) {
+        const early = when === 'before its entry';
+        inbox.connected({ unreadCount, inboxNextCursor: cursor, inbox: {} });
+        if (early) {
+          await calls[0]!.answer({ unreadCount: 1 });
+        }
+        sent.forEach((each) => inbox.receive(each));
+        inbox.ready();
+        if (!early) {
+          await calls[0]!.answer({ unreadCount: 1 });
+        }
+      }
+
+      it('takes a read off once, whether or not the new count includes it', async () => {
+        for (const included of [true, false]) {
+          const made = connected([entry(5), entry(4)], 2);
+          quietly(made.inbox.markRead('m5', true));
+          await again(made, [entry(5, included), entry(4)], included ? 1 : 2);
+          expect(made.shown()).toEqual([1, 'm5 read', 'm4 new']);
+        }
+      });
+
+      it('takes a read off once when its message is too old to be sent again', async () => {
+        const made = connected([entry(5), entry(4)], 2);
+        quietly(made.inbox.markRead('m4', true));
+        await again(made, [entry(5)], 1, 'older');
+        expect(made.shown()).toEqual([1, 'm5 new']);
+      });
+
+      it('takes a deletion off once, whether or not the new count includes it', async () => {
+        for (const included of [true, false]) {
+          const made = connected([entry(5), entry(4)], 2);
+          quietly(made.inbox.remove('m5'));
+          const sent = included ? [entry(4)] : [entry(5), entry(4)];
+          await again(made, sent, included ? 1 : 2);
+          expect(made.shown()).toEqual([1, 'm4 new']);
+        }
+      });
+
+      it('keeps all read but a message that came since', async () => {
+        for (const included of [true, false]) {
+          const made = connected([entry(5), entry(4)], 2);
+          quietly(made.inbox.markAllRead());
+          const sent = [entry(6), entry(5, included), entry(4, included)];
+          await again(made, sent, included ? 1 : 3);
+          expect(made.shown()).toEqual([1, 'm6 new', 'm5 read', 'm4 read']);
+        }
+      });
+    },
+  );
 });
 
 describe('the debug log', () => {
