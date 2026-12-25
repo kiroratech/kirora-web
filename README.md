@@ -151,8 +151,9 @@ kirora.track('Order Completed', { order_id: 'A-1001', total: 49.99, currency: 'G
 
 - `track()` returns at once and never throws. Properties are copied when it's called and
   must be JSON; an event that can't be is dropped and logged.
-- Nothing is sent for a visitor who never signs in. Events tracked before sign-in wait,
-  and go as the next user to sign in. Events tracked while someone is signed in only ever
+- Nothing is sent for a visitor who never signs in, unless you show them in-app messages
+  with `inApp: { visitors: true }`. Events tracked before sign-in wait, and go as the
+  next user to sign in. Events tracked while someone is signed in only ever
   go as them.
 - Name events as an object and a past-tense action, in Title Case (`Plan Upgraded`), and
   put details in properties. Segments and journeys match names exactly.
@@ -181,7 +182,7 @@ cookieBanner.onAccept(() => kirora.setTrackingConsent(true));
 cookieBanner.onReject(() => kirora.setTrackingConsent(false));
 ```
 
-Before consent, nothing is tracked or stored, and events from then are discarded, not
+Before consent, nothing is tracked, no tracking data is stored, and events from then are discarded, not
 replayed. Withdrawing consent stops tracking and clears queued events and the session.
 Without the option, tracking is on by default, but `setTrackingConsent(false)` still
 turns it off. Consent covers tracking only, not push.
@@ -229,6 +230,130 @@ needs iOS 16.4 or later and a site added to the Home Screen.
 
 More in the [push guide](docs/push.md).
 
+## In-app messages
+
+The SDK shows the in-app messages you send from Kirora to the signed-in user, if in-app
+messages are turned on for your workspace. It connects to Kirora once a user signs in,
+draws each message on your page, and reports when it's displayed, clicked or closed. A
+closed message is never shown again. A message can have several steps and ask
+questions; Kirora keeps the answers.
+
+A message shows as a **modal**, **fullscreen** message or **banner** over your page, or
+in a place your page marks:
+
+- **Inline** messages appear inside the element with a matching
+  `data-kirora-placement`, such as `<div data-kirora-placement="home-top"></div>`. The
+  element stays empty, and takes no space, until a message is there. The SDK tells
+  Kirora which placements it finds, so you can choose them in the message editor.
+- **Tooltips** appear beside the element with a matching `data-kirora-element`, such as
+  `<button data-kirora-element="export">`. Use this attribute rather than `id`, so
+  renaming an `id` can't break a message.
+
+Only one modal or fullscreen message is shown at a time. A message for a placement or
+element that isn't on the page waits until it appears. Set
+`inApp: false` to turn in-app messages off on your site. The in-app code is loaded only
+once a user signs in, so visitors who don't sign in never download it, unless you set
+`inApp: { visitors: true }`.
+
+**Website visitors.** With `inApp: { visitors: true }` and a plan with website visitors,
+visitors who haven't signed in see messages too, once they say yes to tracking with
+`setTrackingConsent(true)`. Kirora then gives this browser a visitor token, which the SDK
+keeps in a cookie on your root domain and in `localStorage`. When someone signs in, the
+visitor's history moves to them, so on a shared computer it goes to whoever signs in
+next. Withdrawing consent deletes the token.
+
+- **Links** open only for `https` and the schemes you list in `linkSchemes`. Each goes to
+  your `handleDeepLink` first: return `true` if your app opened it itself, for example
+  with your router. Otherwise the SDK opens it in the current tab. When you return `true`
+  for a link in the SDK's inbox panel, the panel closes.
+- **Actions** your app agreed with the message's author, such as opening your chat, go to
+  `handleInAppAction`. The message's author writes each action's name and value, so check
+  them before you act on them.
+- **Chosen options** can be added to a link as query parameters, or given to
+  `handleInAppAction` as the `value`. Customers can change these, so look up a plan's price
+  yourself rather than trusting the link.
+- **`addInAppListener()`** tells you when a message is shown, clicked, closed or fails,
+  with its ids. It can't change what the SDK does. A message counts as displayed after a
+  second with at least half of it in view, or filling at least half the screen's height.
+- **`pauseInApp()`** stops new messages appearing, for example during checkout, until
+  `resumeInApp()`. Use `inApp: { startPaused: true }` to start paused.
+- **`showMessage(campaignId)`** shows a campaign's message now, for example from a help
+  link. It works only for a live campaign set to show on demand in Kirora, and skips its
+  audience, page rules and how often it shows. It waits for any `identify()` or
+  `logout()` you called before it, and shows only to the user they leave signed in. If
+  the in-app connection isn't ready within 10 seconds, it shows nothing and doesn't
+  reject. A page address with `?kirora_message=<campaignId>` does the same; the SDK then
+  removes it from the address.
+
+**Inbox.** Messages you send to the inbox wait there until the customer reads or
+deletes them. With the inbox on for your workspace, the SDK shows a bell with the unread
+count, inside the element marked `data-kirora-inbox` (such as
+`<span data-kirora-inbox></span>` in your header) or in the corner you chose in Kirora.
+The bell opens a panel with the messages, newest first. To use your own button, set
+`inboxButton: false`, show the count from `addInboxListener()` and call `openInbox()`.
+Called while a user is signing in, it opens the panel once they are, unless that takes
+more than 10 seconds.
+
+To show the inbox in a page of your own, such as a Notifications page, mark an element
+with `data-kirora-inbox-list` and give it a height, for example
+`<div data-kirora-inbox-list style="height: 600px"></div>`. The SDK draws the same list
+as the panel inside it, without its title or Close button, as your page has its own
+heading, and loads older messages as the
+customer scrolls. Without a height, the list grows with the page. You can have more
+than one. While nobody is signed in, the element stays empty.
+
+To draw your own list, use `getInboxMessages()`, `markInboxMessageRead()`,
+`deleteInboxMessage()` and `openInboxMessage()`. The SDK holds the newest 100 messages;
+when the listener's `hasMore` is true and your list reaches its end, call
+`fetchNextInboxPage()` for older ones. `unreadCount` always counts the whole inbox.
+Show each title and body in full, as
+text rather than HTML, and
+Delete only for messages whose `deletable` is true. Changes are possible once the inbox
+has loaded for a signed-in user; before that, and for an unknown message, they reject.
+A link in `actionUrl` or a button is `https` or one of your `linkSchemes`; the SDK
+leaves out any other.
+
+The inbox takes its look from your workspace's theme in Kirora. To change it in code,
+set `inboxTheme`: colours (one hex value for both modes, or `{ light, dark }`),
+`fontFamily`, `baseFontSize`, `borderRadius`, `panelWidth`, `shadow`, and `mode` for a
+site with its own dark-mode switch. Anything you leave out keeps the workspace's value.
+Call `setInboxTheme()` to change it later:
+
+```ts
+const kirora = new Kirora({
+  clientKey: 'kirora_pk_…',
+  inboxTheme: { colors: { accent: '#7C3AED' }, fontFamily: 'Inter', panelWidth: 380 },
+});
+darkModeSwitch.addEventListener('change', () =>
+  kirora.setInboxTheme({
+    colors: { accent: '#7C3AED' },
+    mode: darkModeSwitch.checked ? 'dark' : 'light',
+  }),
+);
+```
+
+**Tracking consent.** Messages are shown with or without tracking consent: they are part
+of your site, like any other page content. Without consent, the SDK doesn't collect or
+send which messages the customer saw or what they clicked. It still sends what the
+customer chose to give you, as a form would: their answers to a message's questions, and
+a choice a button saves to their profile. A message the customer closes stays closed on
+that device, which remembers it without telling Kirora, so it may show again on another
+device. Say so in your privacy notice if you require consent for tracking.
+
+**Custom HTML.** Messages written in HTML are shown only with `allowCustomHtml: true`.
+Each runs in a sandboxed frame that can't reach your page, its cookies or its storage,
+and can only load images and fonts over `https`. It can still ask the SDK to open a link,
+change step, track an event or close the message. A link opens only when the customer
+taps it, and not within 5 seconds of a click or key press elsewhere on your page.
+Browsers that can't report that tap (Safari before 16.4, Firefox before 120) don't show
+custom HTML messages, and the SDK tells Kirora they aren't supported there.
+
+If your site sets a CSP, allow the image addresses your messages use in `img-src`, and
+their video addresses in `media-src`. For YouTube and Vimeo videos, allow
+`https://www.youtube-nocookie.com` and `https://player.vimeo.com` in `frame-src`. Your
+CSP also applies inside custom HTML messages, so their scripts run only if `script-src`
+allows `'unsafe-inline'`.
+
 ## API
 
 ### `new Kirora(options)`
@@ -241,6 +366,13 @@ More in the [push guide](docs/push.md).
 | `trackSessions`          | `boolean`                                                   | `true`                                |
 | `requireTrackingConsent` | `boolean`                                                   | `false`                               |
 | `push`                   | `true \| { pushAppId?: string; serviceWorkerUrl?: string }` | disabled                              |
+| `inApp`                  | `boolean \| { startPaused?: boolean; visitors?: boolean }`  | your workspace's setting              |
+| `handleDeepLink`         | `(url: string) => boolean`                                  | none: the SDK opens links             |
+| `handleInAppAction`      | `(action) => void`                                          | none: such actions fail               |
+| `linkSchemes`            | `string[]`                                                  | none: only `https` links open         |
+| `allowCustomHtml`        | `boolean`                                                   | `false`                               |
+| `inboxButton`            | `boolean`                                                   | `true`                                |
+| `inboxTheme`             | `KiroraInboxTheme`                                          | none: your workspace's theme          |
 | `logLevel`               | `'none' \| 'error' \| 'debug'`                              | `'error'`                             |
 | `apiUrl`                 | `string`                                                    | `https://api.kirora.io`               |
 | `beforeSend`             | `(event) => event \| null`                                  | none: events are sent as collected    |
@@ -252,21 +384,39 @@ when the user's token fails in the background, where no method call would
 
 ### Methods
 
-| Method                                      | Returns                   | Description                                                                         |
-| ------------------------------------------- | ------------------------- | ----------------------------------------------------------------------------------- |
-| `identify(token?)`                          | `Promise<void>`           | Signs the user in, sends their events and registers for push if allowed. Can reject |
-| `logout()`                                  | `Promise<void>`           | Sends queued events, detaches push and forgets the user, within 5 s. Never rejects  |
-| `track(name, properties?)`                  | `void`                    | Tracks an event. Never throws                                                       |
-| `trackPageView()`                           | `void`                    | Tracks `Page Viewed` for the current page                                           |
-| `setTrackingConsent(granted)`               | `void`                    | Records tracking consent; a refusal holds with or without `requireTrackingConsent`  |
-| `requestPushPermission()`                   | `Promise<PushPermission>` | Shows the prompt: `granted`, `denied`, `unanswered` or `unsupported`                |
-| `getPushStatus()`                           | `Promise<PushStatus>`     | `enabled`, `disabled`, `denied`, `unanswered` or `unsupported`. Never prompts       |
-| `setPushEnabled(enabled)`                   | `Promise<void>`           | This browser's push on or off, for whoever signs in. Never rejects                  |
-| `setPushConsent(granted)`                   | `Promise<void>`           | Records consent to marketing pushes. Rejects if Kirora didn't record it             |
-| `addNotificationClickListener(listener)`    | `void`                    | Hears taps on Kirora pushes, with the push's `data`                                 |
-| `removeNotificationClickListener(listener)` | `void`                    | Stops a listener hearing taps                                                       |
-| `flush()`                                   | `Promise<void>`           | Tries to send queued events now. Rarely needed                                      |
-| `destroy()`                                 | `void`                    | Stops timers, listeners and sending, e.g. on hot reload                             |
+| Method                                      | Returns                   | Description                                                                            |
+| ------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------- |
+| `identify(token?)`                          | `Promise<void>`           | Signs the user in, sends their events and registers for push if allowed. Can reject    |
+| `logout()`                                  | `Promise<void>`           | Sends queued events, detaches push and forgets the user, within 5 s. Never rejects     |
+| `track(name, properties?)`                  | `void`                    | Tracks an event. Never throws                                                          |
+| `trackPageView()`                           | `void`                    | Tracks `Page Viewed` for the current page                                              |
+| `setTrackingConsent(granted)`               | `void`                    | Records tracking consent; a refusal holds with or without `requireTrackingConsent`     |
+| `requestPushPermission()`                   | `Promise<PushPermission>` | Shows the prompt: `granted`, `denied`, `unanswered` or `unsupported`                   |
+| `getPushStatus()`                           | `Promise<PushStatus>`     | `enabled`, `disabled`, `denied`, `unanswered` or `unsupported`. Never prompts          |
+| `setPushEnabled(enabled)`                   | `Promise<void>`           | This browser's push on or off, for whoever signs in. Never rejects                     |
+| `setPushConsent(granted)`                   | `Promise<void>`           | Records consent to marketing pushes. Rejects if Kirora didn't record it                |
+| `addNotificationClickListener(listener)`    | `void`                    | Hears taps on Kirora pushes, with the push's `data`                                    |
+| `removeNotificationClickListener(listener)` | `void`                    | Stops a listener hearing taps                                                          |
+| `flush()`                                   | `Promise<void>`           | Tries to send queued events now. Rarely needed                                         |
+| `addInAppListener(listener)`                | `void`                    | Hears when an in-app message is shown, clicked, closed or fails                        |
+| `removeInAppListener(listener)`             | `void`                    | Stops a listener hearing in-app messages                                               |
+| `pauseInApp()` / `resumeInApp()`            | `void`                    | Stops new in-app messages appearing, and starts them again                             |
+| `showMessage(campaignId)`                   | `Promise<void>`           | Shows a campaign set to show on demand now. Rejects with Kirora's error                |
+| `openInbox()` / `closeInbox()`              | `void`                    | Opens or closes the inbox panel                                                        |
+| `setInboxTheme(theme?)`                     | `void`                    | Replaces `inboxTheme` and redraws an open inbox. Without a theme, uses the workspace's |
+| `addInboxListener(listener)`                | `void`                    | Hears the unread count, the inbox messages and `hasMore`, at once and on every change  |
+| `removeInboxListener(listener)`             | `void`                    | Stops a listener hearing the inbox                                                     |
+| `getInboxMessages()`                        | `InboxMessage[]`          | The inbox messages, newest first                                                       |
+| `fetchNextInboxPage()`                      | `Promise<void>`           | Loads older inbox messages when `hasMore` is true. Rejects if it can't                 |
+| `markInboxMessageRead(id, read)`            | `Promise<void>`           | Marks a message read or unread on every device. Rejects if it can't                    |
+| `markAllInboxMessagesRead()`                | `Promise<void>`           | Marks every inbox message read. Rejects if it can't                                    |
+| `deleteInboxMessage(id)`                    | `Promise<void>`           | Deletes an inbox message whose `deletable` is true. Rejects otherwise                  |
+| `openInboxMessage(id, button?)`             | `void`                    | Opens a message's link, or its `'primary'` or `'secondary'` button's link              |
+| `destroy()`                                 | `void`                    | Stops timers, listeners and sending, e.g. on hot reload                                |
+
+With hot reload, destroy the old client before the new one starts, or the page has two
+clients, two connections and two inbox bells. With Vite, for example:
+`import.meta.hot?.dispose(() => kirora.destroy())`.
 
 ### Errors
 

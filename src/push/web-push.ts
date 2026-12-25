@@ -7,6 +7,7 @@ import {
   isSettledRefusal,
   isTokenRefusal,
   KiroraApiError,
+  mayPass,
   KiroraError,
   retryAfterOf,
 } from '../errors.js';
@@ -173,7 +174,7 @@ export class WebPush {
    * undoes a detachment.
    */
   register(): Promise<void> {
-    return this.registerInTurn(false);
+    return this.disabled ? this.finishTurningOff() : this.registerInTurn(false);
   }
 
   /**
@@ -250,30 +251,44 @@ export class WebPush {
     return subscription ? 'enabled' : 'disabled';
   }
 
-  /**
-   * The browser's own push choice, kept on the device for whoever signs in. Off detaches
-   * it from the user signed in now (retried as logout's is) and cancels the browser's
-   * subscription; on registers it again if permission is granted, never prompting.
-   */
-  async setEnabled(enabled: boolean): Promise<void> {
+  /** Saves the browser's own push choice, kept on the device for whoever signs in. */
+  saveChoice(enabled: boolean): void {
     if (enabled) {
       this.storage.removeItem(this.disabledKey);
-      await this.register();
-      return;
-    }
-    this.storage.setItem(this.disabledKey, '1');
-    // As for a detachment: only a subscription Kirora has on record is surely its own.
-    // Read in turn, after any registration still under way.
-    const ours = await this.operations.then(() => this.registered);
-    // With nobody signed in, the device secret detaches it.
-    const { user } = this.identity;
-    if (user) {
-      await this.detach(user);
     } else {
-      await this.detachBySecret();
+      this.storage.setItem(this.disabledKey, '1');
     }
-    if (ours) {
-      await this.oneAtATime(() => this.cancelSubscription());
+  }
+
+  /**
+   * Does what the choice saved last says. Off detaches the browser (retried as logout's
+   * detachment is) and cancels its subscription; on registers it again if permission is
+   * granted, never prompting.
+   */
+  async applyChoice(): Promise<void> {
+    if (!this.disabled) {
+      return this.register();
+    }
+    const { user } = this.identity;
+    let ours = false;
+    // Queued together, so a later choice comes after all of it.
+    await Promise.all([
+      // As for a detachment: only a subscription Kirora has on record is surely its own.
+      this.oneAtATime(() => {
+        ours = this.registered;
+        return Promise.resolve();
+      }),
+      user && this.detach(user),
+      // What's still on record: with nobody signed in, or registered for someone else.
+      this.detachBySecret(),
+      this.oneAtATime(() => (ours ? this.cancelSubscription() : Promise.resolve())),
+    ]);
+  }
+
+  /** Turns push off if it was asked for, but the page closed before it was done. */
+  async finishTurningOff(): Promise<void> {
+    if (this.disabled && this.registered) {
+      await this.applyChoice();
     }
   }
 
@@ -489,7 +504,7 @@ export class WebPush {
   /**
    * Detaches this browser's last registration with nobody signed in (a reload where the
    * app restored its own session), by this browser's device secret, unless its user is
-   * signed in in another tab. As `detach()` otherwise.
+   * signed in in another tab and push is on. As `detach()` otherwise.
    */
   detachBySecret(deadline?: number): Promise<void> {
     return this.oneAtATime(async () => {
@@ -508,8 +523,11 @@ export class WebPush {
       }
 
       // The registration is every tab's: while its user is signed in in another one,
-      // it isn't this logout's to undo.
-      if (await signedInElsewhere(this.api.namespace, last.userSubject)) {
+      // it isn't this logout's to undo. Push switched off is off for every tab.
+      if (
+        !this.disabled &&
+        (await signedInElsewhere(this.api.namespace, last.userSubject))
+      ) {
         return;
       }
       await this.startCleanup(last, undefined, deadline);
@@ -536,6 +554,11 @@ export class WebPush {
       retryDelayMs: FIRST_CLEANUP_RETRY_MS,
       giveUpAt: Date.now() + CLEANUP_GIVE_UP_MS,
     };
+    // The page may close before the answer. Without `lastSeenAt`, a later page's attempt
+    // could undo a newer registration.
+    if (cleanup.lastSeenAt) {
+      this.keepPendingDetach(cleanup);
+    }
     return this.attemptCleanup(cleanup, true, deadline);
   }
 
@@ -656,9 +679,8 @@ export class WebPush {
    * failure may pass and a day hasn't gone by; logs it otherwise. True if it will.
    */
   private retryCleanup(cleanup: Cleanup, error: unknown, first: boolean): boolean {
-    const retryable = !(error instanceof KiroraApiError) || error.retryable;
     const retryAt = Date.now() + Math.max(cleanup.retryDelayMs, retryAfterOf(error));
-    if (!retryable || retryAt > cleanup.giveUpAt) {
+    if (!mayPass(error) || retryAt > cleanup.giveUpAt) {
       this.log('error', "Couldn't detach this browser from the signed-out user", error);
       return false;
     }

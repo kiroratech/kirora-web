@@ -27,6 +27,65 @@ export type KiroraOptions = {
   onAuthenticationFailed?: (reason: AuthenticationFailureReason) => void;
   /** Enables web push. Pass `true` for the defaults. */
   push?: true | KiroraPushOptions;
+  /**
+   * `false` turns in-app messages off on this site, and `{ startPaused: true }` starts
+   * them paused until `resumeInApp()`. Otherwise the workspace's setting decides: the SDK
+   * connects once a user is signed in, and stops until this tab closes if the workspace
+   * has in-app messages turned off.
+   */
+  inApp?:
+    | boolean
+    | {
+        startPaused?: boolean;
+        /**
+         * Shows in-app messages to visitors before they sign in, once they've said yes
+         * to tracking with `setTrackingConsent(true)`: a token Kirora gives is kept on
+         * the site, and their history comes with them when they sign in. Needs a plan
+         * with website visitors.
+         */
+        visitors?: boolean;
+      };
+  /**
+   * Lets in-app messages with custom HTML run on this site, in a sandboxed frame. Off by
+   * default: such a message is reported unsupported and not shown. Browsers that can't
+   * tell a customer's tap inside the frame (Safari before 16.4, Firefox before 120) don't
+   * show it either.
+   */
+  allowCustomHtml?: boolean;
+  /**
+   * `false` stops the SDK drawing Kirora's own inbox button, for a site with its own
+   * button (see `openInbox()`) or its own list (see `getInboxMessages()`). Where the
+   * button goes and its icon are the workspace's inbox settings: inside the element
+   * marked `data-kirora-inbox`, or floating in a corner of the page.
+   */
+  inboxButton?: boolean;
+  /**
+   * Restyles Kirora's inbox button and panel. Each value set here wins over your
+   * workspace's theme and inbox settings in Kirora; anything left out keeps them. An
+   * invalid value is ignored, with an error logged, and the rest still apply. It changes
+   * only the inbox, never in-app messages. Change it later with `setInboxTheme()`.
+   */
+  inboxTheme?: KiroraInboxTheme;
+  /**
+   * Called with an in-app message's link (`https`, or a scheme in `linkSchemes`) when the
+   * customer activates it, before the message's later actions. Return `true` if your app
+   * opened it itself, such as a single-page app moving to its own route. Otherwise the
+   * SDK opens it in the current tab, after the message's other actions.
+   */
+  handleDeepLink?: (url: string) => boolean;
+  /**
+   * Schemes an in-app message's links may open besides `https`, such as `mailto`. A link
+   * with another scheme isn't opened, and the message's later actions don't run. `http`,
+   * `javascript`, `data`, `file`, `blob`, `content` and `intent` are never opened, even
+   * if listed.
+   */
+  linkSchemes?: string[];
+  /**
+   * Called when an in-app message runs an action your app agreed with the message's
+   * author, such as opening your chat. Without it the action fails and the message stays
+   * open, unless it closes itself.
+   */
+  handleInAppAction?: (action: InAppAction) => void;
   /** Tracks `Page Viewed` on every page, including SPA navigations. Off by default. */
   trackPageViews?: boolean;
   /**
@@ -71,6 +130,76 @@ export type AuthenticationFailureReason = 'fetch_failed' | 'refused';
  */
 export type NotificationClickListener = (data: Record<string, string>) => void;
 
+/** An action an in-app message asks your app to run, for `handleInAppAction`. */
+export type InAppAction = {
+  /** The name agreed with the message's author. */
+  action: string;
+  /** Any detail passed with it. */
+  value?: string;
+  messageId: string;
+  dispatchId: string;
+};
+
+/**
+ * What happened to an in-app message, as `addInAppListener` hears it: never what it
+ * says or the customer's answers.
+ */
+export type InAppSignal = {
+  messageId: string;
+  dispatchId: string;
+  /** The message's keys and words for your own code, if it has any. */
+  extras?: Record<string, string>;
+} & (
+  | { type: 'shown' }
+  | { type: 'clicked'; componentId: string }
+  | { type: 'dismissed' }
+  | { type: 'failed'; reason: 'invalid' | 'htmlFailed' | 'unsupported' }
+);
+
+/** Hears what happens to in-app messages. It can't change what the SDK does. */
+export type InAppListener = (signal: InAppSignal) => void;
+
+/**
+ * A message in the customer's inbox. A site drawing its own list must show every title
+ * and body whole.
+ */
+export type InboxMessage = {
+  messageId: string;
+  dispatchId: string;
+  title: string;
+  body?: string;
+  /** A small square icon, drawn 40 by 40 at the start of the message; decorative. */
+  iconUrl?: string;
+  /** A picture, drawn wide under the words, as in a push; decorative. */
+  imageUrl?: string;
+  /**
+   * Where the message itself leads, if anywhere. Links here and on buttons are https or
+   * one of your `linkSchemes`; any other is left out.
+   */
+  actionUrl?: string;
+  /** The first is the primary button, the second the secondary one. */
+  buttons?: { title: string; url: string }[];
+  /** When it was sent, as an ISO 8601 date and time. */
+  sentAt: string;
+  read: boolean;
+  /**
+   * Whether `deleteInboxMessage()` may delete it: your workspace allows deleting and it
+   * isn't transactional. Show Delete only when true.
+   */
+  deletable: boolean;
+};
+
+/** The inbox as `addInboxListener` hears it: at once, then on every change. */
+export type InboxState = {
+  /** Unread messages in the whole inbox, including older ones not loaded yet. */
+  unreadCount: number;
+  messages: InboxMessage[];
+  /** Older messages exist than those in `messages`: `fetchNextInboxPage()` loads them. */
+  hasMore: boolean;
+};
+
+export type InboxListener = (state: InboxState) => void;
+
 /** The VAPID key and other app settings come from Kirora. */
 export type KiroraPushOptions = {
   /** Only needed if the workspace has more than one web push app. */
@@ -88,6 +217,27 @@ export type PushPermission = 'granted' | 'denied' | 'unanswered' | 'unsupported'
  * the signed-in user.
  */
 export type PushStatus = 'enabled' | 'disabled' | 'denied' | 'unanswered' | 'unsupported';
+
+/** The `inboxTheme` option: how Kirora's inbox looks, over your workspace's theme. */
+export type KiroraInboxTheme = {
+  /**
+   * Any of the theme's colour names, such as `background`, `text`, `accent`,
+   * `buttonText`, `link`, `mutedText` or `error`. Each is a hex colour (`#rgb`, `#rrggbb`
+   * or `#rrggbbaa`) for both modes, or `{ light, dark }`.
+   */
+  colors?: Record<string, string | { light: string; dark: string }>;
+  /** A font your page already loads, such as `'Inter'`. */
+  fontFamily?: string;
+  /** In pixels, 12 to 20. */
+  baseFontSize?: number;
+  /** In pixels, 0 to 64. The panel's corners are this plus 4. */
+  borderRadius?: number;
+  /** In pixels, 320 to 640. Below 640 pixels of screen the panel fills it. */
+  panelWidth?: number;
+  shadow?: 'none' | 'small' | 'large';
+  /** `light` or `dark` for a site with its own dark-mode switch; `system` by default. */
+  mode?: 'light' | 'dark' | 'system';
+};
 
 export type LogLevel = 'none' | 'error' | 'debug';
 

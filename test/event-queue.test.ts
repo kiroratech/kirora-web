@@ -34,6 +34,16 @@ it('saves the events added in one tick with one write', async () => {
   ]);
 });
 
+it("doesn't count an event as gone while its write still waits", async () => {
+  const queue = new EventQueue(memoryStorage(), 'workspace');
+  const added = queue.add(event('Invoice Paid'), 'ada');
+  // Asked for next, so later adds start a batch of their own.
+  const removed = queue.remove(new Set(['another']));
+  expect(queue.gone(new Set(['Invoice Paid', 'another']))).toEqual(new Set(['another']));
+  await Promise.all([added, removed]);
+  expect(queue.gone(new Set(['Invoice Paid']))).toEqual(new Set());
+});
+
 it('keeps the order things were asked for around a batch', async () => {
   const queue = new EventQueue(memoryStorage(), 'workspace');
   void queue.add(event('Invoice Paid'), null);

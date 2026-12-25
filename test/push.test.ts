@@ -715,6 +715,74 @@ it('cancels the subscription when push is switched off during its first registra
   expect(await browserSubscription()).toBeNull();
 });
 
+it('keeps push off when it is switched off during a sign-in the page is closed in', async () => {
+  // Then the next page finishes it: as it starts, or at sign-in if it holds no secret.
+  for (const secretLost of [false, true]) {
+    stubLocalStorage();
+    stubWebPush();
+    const server = fakeKirora();
+    await pushClient().identify(tokenFor('alice'));
+    const closed = pushClient({ fetchUserToken: () => new Promise(() => undefined) });
+    void closed.identify();
+    void closed.setPushEnabled(false);
+    closed.destroy();
+    if (secretLost) {
+      localStorage.removeItem('kirora:device-secret:kirora_pk_a@api.kirora.io');
+    }
+
+    const kirora = pushClient();
+    if (secretLost) {
+      await kirora.identify(tokenFor('alice'));
+    }
+    await vi.waitFor(async () => expect(await browserSubscription()).toBeNull());
+    expect(server.handled.filter(({ method }) => method === 'DELETE')).toHaveLength(1);
+    expect(savedRegistration()).toBeUndefined();
+    await kirora.identify(tokenFor('alice'));
+    expect(await kirora.getPushStatus()).toBe('disabled');
+    expect(server.handled.filter(({ method }) => method === 'PUT')).toHaveLength(1);
+    kirora.destroy();
+  }
+});
+
+it('finishes a detachment on the next page when this one closes before its answer', async () => {
+  stubLocalStorage();
+  stubWebPush();
+  let holding = true;
+  const server = fakeKirora((request) => holding && request.method === 'DELETE');
+  const closed = pushClient();
+  await closed.identify(tokenFor('alice'));
+  void closed.setPushEnabled(false);
+  await vi.waitFor(() => expect(server.held).toHaveLength(1));
+  closed.destroy();
+
+  holding = false;
+  const kirora = pushClient();
+  await vi.waitFor(() =>
+    expect(server.handled.at(-1)).toMatchObject({
+      method: 'DELETE',
+      search: `?lastSeenAt=${encodeURIComponent('2026-11-01T00:00:01.000Z')}`,
+    }),
+  );
+  await vi.waitFor(() => expect(localStorage.getItem(PENDING_DETACH_KEY)).toBeNull());
+  kirora.destroy();
+});
+
+it('leaves push as last asked when it is switched off and on, or on and off, at once', async () => {
+  stubLocalStorage();
+  stubWebPush();
+  fakeKirora();
+  const kirora = pushClient();
+  await kirora.identify(tokenFor('alice'));
+
+  await Promise.all([kirora.setPushEnabled(false), kirora.setPushEnabled(true)]);
+  expect(savedRegistration()).toBe('alice');
+  expect(await kirora.getPushStatus()).toBe('enabled');
+
+  await Promise.all([kirora.setPushEnabled(true), kirora.setPushEnabled(false)]);
+  expect(savedRegistration()).toBeUndefined();
+  expect(await browserSubscription()).toBeNull();
+});
+
 it('takes back its own subscription after a logout, once the push app changed its key', async () => {
   stubLocalStorage();
   stubIndexedDB();

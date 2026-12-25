@@ -1,0 +1,942 @@
+[
+  {
+    "case": "condition-operator",
+    "expected": "unsupported",
+    "why": "Which step the button opens cannot be decided.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "modal"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "textField",
+                "questionId": "name",
+                "label": "Your name"
+              },
+              {
+                "type": "button",
+                "id": "next",
+                "text": "Next",
+                "actions": [
+                  {
+                    "type": "goToStep",
+                    "stepId": "thanks",
+                    "branches": [
+                      {
+                        "when": {
+                          "questionId": "name",
+                          "operator": "startsWith",
+                          "value": "A"
+                        },
+                        "stepId": "thanks"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "thanks",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Thank you"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "condition-operator-with-fallback",
+    "expected": "fallback",
+    "why": "The component's own fallback is drawn in its place.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "modal"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "textField",
+                "questionId": "name",
+                "label": "Your name"
+              },
+              {
+                "type": "button",
+                "id": "next",
+                "text": "Next",
+                "actions": [
+                  {
+                    "type": "goToStep",
+                    "stepId": "thanks",
+                    "branches": [
+                      {
+                        "when": {
+                          "questionId": "name",
+                          "operator": "startsWith",
+                          "value": "A"
+                        },
+                        "stepId": "thanks"
+                      }
+                    ]
+                  }
+                ],
+                "fallback": {
+                  "type": "button",
+                  "id": "next",
+                  "text": "Next",
+                  "actions": [
+                    {
+                      "type": "goToStep",
+                      "stepId": "thanks"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "thanks",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Thank you"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "condition-group",
+    "expected": "unsupported",
+    "why": "Which step the button opens cannot be decided: the condition groups its comparisons in a way this SDK does not know.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "modal"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "textField",
+                "questionId": "name",
+                "label": "Your name"
+              },
+              {
+                "type": "button",
+                "id": "next",
+                "text": "Next",
+                "actions": [
+                  {
+                    "type": "goToStep",
+                    "stepId": "thanks",
+                    "branches": [
+                      {
+                        "when": {
+                          "none": [
+                            {
+                              "questionId": "name",
+                              "operator": "exists"
+                            },
+                            {
+                              "questionId": "name",
+                              "operator": "equals",
+                              "value": "Ada"
+                            }
+                          ]
+                        },
+                        "stepId": "thanks"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "thanks",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Thank you"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "condition-group-with-fallback",
+    "expected": "fallback",
+    "why": "The component's own fallback is drawn in its place.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "modal"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "textField",
+                "questionId": "name",
+                "label": "Your name"
+              },
+              {
+                "type": "button",
+                "id": "next",
+                "text": "Next",
+                "actions": [
+                  {
+                    "type": "goToStep",
+                    "stepId": "thanks",
+                    "branches": [
+                      {
+                        "when": {
+                          "none": [
+                            {
+                              "questionId": "name",
+                              "operator": "exists"
+                            },
+                            {
+                              "questionId": "name",
+                              "operator": "equals",
+                              "value": "Ada"
+                            }
+                          ]
+                        },
+                        "stepId": "thanks"
+                      }
+                    ]
+                  }
+                ],
+                "fallback": {
+                  "type": "button",
+                  "id": "next",
+                  "text": "Next",
+                  "actions": [
+                    {
+                      "type": "goToStep",
+                      "stepId": "thanks"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "thanks",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Thank you"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "trigger-operator",
+    "expected": "unsupported",
+    "why": "When the message shows cannot be decided.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "modal"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Hello"
+              },
+              {
+                "type": "button",
+                "id": "ok",
+                "text": "OK",
+                "actions": [
+                  {
+                    "type": "dismiss"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "trigger": {
+        "event": "Order Placed",
+        "where": [
+          {
+            "property": "total",
+            "operator": "between",
+            "value": 10
+          }
+        ]
+      }
+    }
+  },
+  {
+    "case": "banner-position",
+    "expected": "unsupported",
+    "why": "Where the message goes cannot be decided.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "banner",
+        "position": "middle"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Hello"
+              },
+              {
+                "type": "button",
+                "id": "ok",
+                "text": "OK",
+                "actions": [
+                  {
+                    "type": "dismiss"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "page-rule-match",
+    "expected": "unsupported",
+    "why": "Which pages show the message cannot be decided.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "modal"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Hello"
+              },
+              {
+                "type": "button",
+                "id": "ok",
+                "text": "OK",
+                "actions": [
+                  {
+                    "type": "dismiss"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "pageRules": {
+        "include": [
+          {
+            "platform": "any",
+            "value": "/sale",
+            "match": "glob"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "case": "gradient-type",
+    "expected": "drawnWithout",
+    "why": "Only its look: the background colour is drawn alone.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "modal"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Hello"
+              },
+              {
+                "type": "button",
+                "id": "ok",
+                "text": "OK",
+                "actions": [
+                  {
+                    "type": "dismiss"
+                  }
+                ]
+              }
+            ],
+            "backgroundColor": "accent",
+            "backgroundGradient": {
+              "type": "radial",
+              "stops": [
+                {
+                  "color": "accent",
+                  "at": 0
+                },
+                {
+                  "color": "text",
+                  "at": 100
+                }
+              ],
+              "angle": 0
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "modal-position",
+    "expected": "drawnWithDefault",
+    "why": "It has a default, center, which is a sensible place.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "modal",
+        "position": "left"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Hello"
+              },
+              {
+                "type": "button",
+                "id": "ok",
+                "text": "OK",
+                "actions": [
+                  {
+                    "type": "dismiss"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "tooltip-position",
+    "expected": "drawnWithDefault",
+    "why": "It has a default, auto, which is a sensible place.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "tooltip",
+        "elementId": "cart",
+        "position": "diagonal"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Hello"
+              },
+              {
+                "type": "button",
+                "id": "ok",
+                "text": "OK",
+                "actions": [
+                  {
+                    "type": "dismiss"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "countdown-at-zero",
+    "expected": "unsupported",
+    "why": "What happens when the time runs out cannot be decided.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "modal"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "countdown",
+                "endsAt": "2027-01-01T00:00:00.000Z",
+                "labels": {
+                  "days": "days",
+                  "hours": "hours",
+                  "minutes": "minutes",
+                  "seconds": "seconds"
+                },
+                "atZero": "celebrate"
+              },
+              {
+                "type": "text",
+                "text": "Hello"
+              },
+              {
+                "type": "button",
+                "id": "ok",
+                "text": "OK",
+                "actions": [
+                  {
+                    "type": "dismiss"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "page-rule-match-other-platform",
+    "expected": "drawn",
+    "why": "A rule for another platform does not apply here. The case is for iOS and Android; on the web it is unsupported.",
+    "delivery": {
+      "format": "1.9",
+      "messageId": "unknown-copy-1",
+      "dispatchId": "unknown",
+      "revision": 1,
+      "priority": 5,
+      "expiresAt": "2027-12-31T00:00:00Z",
+      "language": "en",
+      "direction": "ltr",
+      "display": {
+        "mode": "modal"
+      },
+      "theme": {
+        "colors": {
+          "background": {
+            "light": "#FFFFFF",
+            "dark": "#1C1C1E"
+          },
+          "text": {
+            "light": "#111111",
+            "dark": "#F2F2F2"
+          },
+          "accent": {
+            "light": "#2950D9",
+            "dark": "#7C9BFF"
+          },
+          "buttonText": {
+            "light": "#FFFFFF",
+            "dark": "#0B0B0B"
+          }
+        }
+      },
+      "steps": [
+        {
+          "id": "main",
+          "root": {
+            "type": "column",
+            "children": [
+              {
+                "type": "text",
+                "text": "Hello"
+              },
+              {
+                "type": "button",
+                "id": "ok",
+                "text": "OK",
+                "actions": [
+                  {
+                    "type": "dismiss"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "pageRules": {
+        "include": [
+          {
+            "platform": "any",
+            "value": "*"
+          },
+          {
+            "platform": "web",
+            "value": "/sale",
+            "match": "glob"
+          }
+        ]
+      }
+    }
+  }
+]

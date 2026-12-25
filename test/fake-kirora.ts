@@ -196,10 +196,15 @@ export function fakeLocks() {
   return {
     /** As `navigator.locks.request(name, operation)` or `(name, options, operation)`. */
     request<Result>(name: string, ...rest: unknown[]): Promise<Result> {
-      const operation = rest.at(-1) as () => Promise<Result>;
+      const callback = rest.at(-1) as (lock: unknown) => Promise<Result>;
       const options = (rest.length > 1 ? rest[0] : {}) as {
         mode?: 'shared' | 'exclusive';
+        ifAvailable?: boolean;
       };
+      const operation = () => callback({ name });
+      if (options.ifAvailable && held.has(name)) {
+        return Promise.resolve(callback(null));
+      }
 
       if (options.mode === 'shared') {
         return hold(name, operation);

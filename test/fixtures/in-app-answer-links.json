@@ -1,0 +1,177 @@
+[
+  {
+    "case": "a link without a query",
+    "url": "https://acme.test/checkout",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      }
+    ],
+    "answers": {
+      "plan": "pro_monthly"
+    },
+    "opens": "https://acme.test/checkout?plan=pro_monthly"
+  },
+  {
+    "case": "after the link's own query, before its fragment",
+    "url": "https://acme.test/checkout?source=in_app#plans",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      }
+    ],
+    "answers": {
+      "plan": "pro_monthly"
+    },
+    "opens": "https://acme.test/checkout?source=in_app&plan=pro_monthly#plans"
+  },
+  {
+    "case": "reserved characters and spaces are percent-encoded",
+    "url": "https://acme.test/checkout",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      }
+    ],
+    "answers": {
+      "plan": "Pro + 10% & more"
+    },
+    "opens": "https://acme.test/checkout?plan=Pro%20%2B%2010%25%20%26%20more"
+  },
+  {
+    "case": "characters outside ASCII are encoded as UTF-8",
+    "url": "https://acme.test/checkout",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      }
+    ],
+    "answers": {
+      "plan": "Básico"
+    },
+    "opens": "https://acme.test/checkout?plan=B%C3%A1sico"
+  },
+  {
+    "case": "a number",
+    "url": "https://acme.test/review",
+    "answerParameters": [
+      {
+        "name": "rating",
+        "questionId": "rating"
+      }
+    ],
+    "answers": {
+      "rating": 5
+    },
+    "opens": "https://acme.test/review?rating=5"
+  },
+  {
+    "case": "no answer adds nothing",
+    "url": "https://acme.test/checkout?source=in_app",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      }
+    ],
+    "answers": {},
+    "opens": "https://acme.test/checkout?source=in_app"
+  },
+  {
+    "case": "two answers in the order written, one unanswered",
+    "url": "https://acme.test/checkout",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      },
+      {
+        "name": "size",
+        "questionId": "size"
+      },
+      {
+        "name": "seats",
+        "questionId": "seats"
+      }
+    ],
+    "answers": {
+      "plan": "pro",
+      "seats": 3
+    },
+    "opens": "https://acme.test/checkout?plan=pro&seats=3"
+  },
+  {
+    "case": "an app's own scheme",
+    "url": "acme://checkout",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      }
+    ],
+    "answers": {
+      "plan": "pro"
+    },
+    "opens": "acme://checkout?plan=pro"
+  },
+  {
+    "case": "these marks stay as they are",
+    "url": "https://acme.test/checkout",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      }
+    ],
+    "answers": {
+      "plan": "-_.!~*'()"
+    },
+    "opens": "https://acme.test/checkout?plan=-_.!~*'()"
+  },
+  {
+    "case": "other marks are encoded",
+    "url": "https://acme.test/checkout",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      }
+    ],
+    "answers": {
+      "plan": "a/b?c=d#e:f@g,h;i$j[k]"
+    },
+    "opens": "https://acme.test/checkout?plan=a%2Fb%3Fc%3Dd%23e%3Af%40g%2Ch%3Bi%24j%5Bk%5D"
+  },
+  {
+    "case": "a link ending in ?",
+    "url": "https://acme.test/checkout?",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      }
+    ],
+    "answers": {
+      "plan": "pro"
+    },
+    "opens": "https://acme.test/checkout?plan=pro"
+  },
+  {
+    "case": "a query ending in &",
+    "url": "https://acme.test/checkout?source=in_app&",
+    "answerParameters": [
+      {
+        "name": "plan",
+        "questionId": "plan"
+      }
+    ],
+    "answers": {
+      "plan": "pro"
+    },
+    "opens": "https://acme.test/checkout?source=in_app&plan=pro"
+  }
+]

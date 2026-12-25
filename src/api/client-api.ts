@@ -18,6 +18,7 @@ export const SDK_NAME = `kirora-web/${SDK_VERSION}`;
 type ClientApiOptions = Pick<KiroraOptions, 'apiUrl' | 'clientKey'>;
 
 type RequestOptions = {
+  /** A function is asked as each call goes: a token may be waited for first. */
   body?: unknown;
   keepalive?: boolean;
   /** The user to send as, if not whoever is signed in now. */
@@ -28,6 +29,8 @@ type RequestOptions = {
   timeoutMs?: number;
   /** Told a successful answer's `Retry-After`, for what it left unsettled. */
   onRetryAfter?: (delayMs: number) => void;
+  /** Told a successful answer's `meta`, such as its next page's cursor. */
+  onMeta?: (meta: unknown) => void;
 };
 
 /** A request still unanswered after this is abandoned and treated as a network failure. */
@@ -91,30 +94,102 @@ export class ClientApi {
     if (!user) {
       throw new KiroraError('call identify() with a user token first');
     }
+    const { apiUrl } = this;
+    return (await this.asUser(user, (token) =>
+      this.send(apiUrl, method, path, authorizationOf(user, token), options),
+    )) as Data | undefined;
+  }
+
+  /**
+   * Opens a server-sent event stream as `user`, and answers the response for its body to
+   * be read. The timeout covers only the wait for the answer to start: the stream stays
+   * open until `signal` aborts it or Kirora ends it. On a 401 it asks for a fresh token
+   * once, as `request()` does. `body` is asked for as each call goes, since a token may be
+   * waited for first, and what may be sent can change meanwhile.
+   */
+  async openStream(
+    path: string,
+    body: () => unknown,
+    user: SignedInUser,
+    signal: AbortSignal,
+  ): Promise<Response> {
+    if (this.apiUrl === undefined) {
+      throw new KiroraError(this.urlProblem!);
+    }
+    const url = `${this.apiUrl}/client/v1${path}`;
+    return this.asUser(user, async (token) => {
+      const headers = this.headers(authorizationOf(user, token), true);
+      headers.accept = 'text/event-stream';
+      let response: Response;
+      try {
+        response = await withTimeout(
+          fetch(url, { method: 'POST', headers, body: JSON.stringify(body()), signal }),
+          REQUEST_TIMEOUT_MS,
+        );
+      } catch (error) {
+        throw asKiroraError(error, "couldn't reach Kirora: ");
+      }
+      if (await isUnauthorized(response)) {
+        return UNAUTHORIZED;
+      }
+      if (!response.body) {
+        throw await toApiError(response);
+      }
+      return response;
+    });
+  }
+
+  /**
+   * Runs `attempt` with `user`'s token. If Kirora refuses it, asks for a fresh token once
+   * and tries again; refused again, or with no fresh token, it throws the refusal.
+   */
+  private async asUser<Answer>(
+    user: SignedInUser,
+    attempt: (token: string) => Promise<Answer | typeof UNAUTHORIZED>,
+  ): Promise<Answer> {
     // Refused for good: asking Kirora again would only be refused again.
     if (this.identity.tokenRefused(user)) {
-      throw refusal();
+      throw unauthorizedError();
+    }
+    // A visitor's token has no one to ask for another: a refusal ends it.
+    if (user.visitor) {
+      const answer = await attempt(user.token);
+      if (answer === UNAUTHORIZED) {
+        user.refused = true;
+        throw unauthorizedError();
+      }
+      return answer;
     }
     await this.identity.tokenReady(user);
-    const { apiUrl } = this;
-    const sendWith = (token: string) =>
-      this.send(apiUrl, method, path, `Bearer ${token}`, options);
-
     const sentToken = user.token;
-    const answer = await sendWith(sentToken);
-    if (answer !== REFUSED) {
-      return this.accepted(user, answer as Data | undefined);
+    let answer = await attempt(sentToken);
+    if (answer === UNAUTHORIZED) {
+      const freshToken = await this.identity.refresh(user, sentToken);
+      answer = freshToken ? await attempt(freshToken) : UNAUTHORIZED;
     }
+    if (answer === UNAUTHORIZED) {
+      throw unauthorizedError();
+    }
+    return this.accepted(user, answer);
+  }
 
-    // Kirora refused the token: get a fresh one, once, and try again with it.
-    const freshToken = await this.identity.refresh(user, sentToken);
-    if (freshToken) {
-      const retried = await sendWith(freshToken);
-      if (retried !== REFUSED) {
-        return this.accepted(user, retried as Data | undefined);
-      }
+  /**
+   * Sends with the client key alone, for a website visitor's token: the key is public,
+   * so Kirora limits these by address.
+   */
+  async requestWithClientKey<Data>(
+    method: 'POST',
+    path: string,
+    options: Omit<RequestOptions, 'as'> = {},
+  ): Promise<Data | undefined> {
+    if (this.apiUrl === undefined) {
+      throw new KiroraError(this.urlProblem!);
     }
-    throw refusal();
+    const answer = await this.send(this.apiUrl, method, path, '', options);
+    if (answer === UNAUTHORIZED) {
+      throw unauthorizedError();
+    }
+    return answer as Data | undefined;
   }
 
   /**
@@ -138,8 +213,8 @@ export class ClientApi {
       `Device ${deviceSecret}`,
       options,
     );
-    if (answer === REFUSED) {
-      throw refusal();
+    if (answer === UNAUTHORIZED) {
+      throw unauthorizedError();
     }
     return answer as Data | undefined;
   }
@@ -152,7 +227,7 @@ export class ClientApi {
 
   /**
    * One call, answer and all: the timeout covers reading the body too, since a body that
-   * stops arriving would otherwise hold the call open for good. Returns `REFUSED` for a
+   * stops arriving would otherwise hold the call open for good. Returns `UNAUTHORIZED` for a
    * 401, so the caller can refresh the token.
    */
   private async send(
@@ -171,11 +246,15 @@ export class ClientApi {
     }
     options.signal?.addEventListener('abort', cancel);
 
+    const body: unknown =
+      typeof options.body === 'function'
+        ? (options.body as () => unknown)()
+        : options.body;
     const url = `${apiUrl}/client/v1${path}`;
     const request: RequestInit = {
       method,
-      headers: this.headers(authorization, options.body !== undefined),
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      headers: this.headers(authorization, body !== undefined),
+      body: body === undefined ? undefined : JSON.stringify(body),
       signal: abort.signal,
     };
     const exchange = async () => {
@@ -197,7 +276,7 @@ export class ClientApi {
 
   private headers(authorization: string, hasBody: boolean): Record<string, string> {
     const headers: Record<string, string> = {
-      authorization,
+      ...(authorization ? { authorization } : {}),
       'kirora-client-key': this.clientKey,
       'kirora-sdk': SDK_NAME,
     };
@@ -232,17 +311,12 @@ async function fetchWithKeepalive(
 }
 
 /**
- * Kirora's answer: its `data`, `REFUSED` for a 401 (so the caller can refresh the token),
+ * Kirora's answer: its `data`, `UNAUTHORIZED` for a 401 (so the caller can refresh the token),
  * or a `KiroraApiError`. A successful answer's `Retry-After` goes to `onRetryAfter`.
  */
 async function readAnswer(response: Response, options: RequestOptions): Promise<unknown> {
-  if (response.status === 401) {
-    // Not read, so let the connection go.
-    response.body?.cancel().catch(() => undefined);
-    return REFUSED;
-  }
-  if (!response.ok) {
-    throw await toApiError(response);
+  if (await isUnauthorized(response)) {
+    return UNAUTHORIZED;
   }
 
   const delayMs = retryAfterMs(response.headers.get('retry-after'));
@@ -253,20 +327,38 @@ async function readAnswer(response: Response, options: RequestOptions): Promise<
   if (response.status === 204) {
     return undefined;
   }
-  return ((await response.json()) as { data: unknown }).data;
+  const json = (await response.json()) as { data: unknown; meta?: unknown };
+  options.onMeta?.(json.meta);
+  return json.data;
+}
+
+/** True for a 401, whose token may be refreshed; throws for any other failure. */
+async function isUnauthorized(response: Response): Promise<boolean> {
+  if (response.status === 401) {
+    // Not read, so let the connection go.
+    response.body?.cancel().catch(() => undefined);
+    return true;
+  }
+  if (!response.ok) {
+    throw await toApiError(response);
+  }
+  return false;
 }
 
 /** A 401, as the caller sees it once a fresh token can't help. */
-function refusal(): KiroraApiError {
+function unauthorizedError(): KiroraApiError {
   return new KiroraApiError(401, undefined, 'Kirora answered 401');
 }
 
 /** What `send()` returns for a 401. */
-const REFUSED = Symbol();
+const UNAUTHORIZED = Symbol();
 
 async function toApiError(response: Response): Promise<KiroraApiError> {
-  const body = (await response.json().catch(() => undefined)) as
-    { error?: { code?: string; message?: string; errors?: unknown } } | undefined;
+  // Not waited on for ever: a stream's connection has no timeout of its own once it opens.
+  const body = (await withTimeout(response.json(), REQUEST_TIMEOUT_MS).catch(() => {
+    response.body?.cancel().catch(() => undefined);
+    return undefined;
+  })) as { error?: { code?: string; message?: string; errors?: unknown } } | undefined;
   const error = new KiroraApiError(
     response.status,
     body?.error?.code,
@@ -278,4 +370,9 @@ async function toApiError(response: Response): Promise<KiroraApiError> {
     fieldErrors.set(error, errors as FieldError[]);
   }
   return error;
+}
+
+/** A signed-in user's token is a bearer token; a website visitor's says it's theirs. */
+function authorizationOf(user: SignedInUser, token: string): string {
+  return `${user.visitor ? 'Visitor' : 'Bearer'} ${token}`;
 }

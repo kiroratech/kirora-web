@@ -47,6 +47,11 @@ export type SignedInUser = {
    * can't speak for this one.
    */
   accepted?: true;
+  /**
+   * A website visitor not signed in (`inApp: { visitors: true }`): `token` is the
+   * visitor token Kirora gave, sent as `Authorization: Visitor`, and never refreshed.
+   */
+  readonly visitor?: true;
 };
 
 /**

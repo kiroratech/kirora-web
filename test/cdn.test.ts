@@ -89,7 +89,6 @@ it('replays a logout before the calls after it, and carries on past a failed cal
     {
       clientKey: 'kirora_pk_a',
       trackSessions: false,
-      logLevel: 'none',
       fetchUserToken: () => Promise.reject(new Error('signed out')),
     },
     [
@@ -112,6 +111,24 @@ it('replays a logout before the calls after it, and carries on past a failed cal
   ]);
   expect(failed).toHaveBeenCalledWith('Kirora: identify failed', expect.anything());
   failed.mockRestore();
+});
+
+it("doesn't log a queued call that failed when logLevel is 'none'", async () => {
+  fakeKirora();
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const snippet = loaderSnippet(
+    {
+      clientKey: 'kirora_pk_a',
+      logLevel: 'none',
+      fetchUserToken: () => Promise.reject(new Error('signed out')),
+    },
+    [['identify']],
+  );
+  await loadCdn(snippet);
+  const kirora = await replayed();
+  expect(logged).not.toHaveBeenCalled();
+  logged.mockRestore();
+  kirora.destroy();
 });
 
 it('still takes calls made through the snippet once the backlog has replayed', async () => {
@@ -146,4 +163,49 @@ it('adds a click listener queued before the SDK loaded', async () => {
   const { listeners } = (kirora as unknown as { taps: { listeners: Set<unknown> } }).taps;
   expect(listeners.has(listener)).toBe(true);
   kirora.destroy();
+});
+
+it('goes on past a queued showMessage(), which waits until a user signs in', async () => {
+  const server = fakeKirora();
+  const snippet = loaderSnippet({ clientKey: 'kirora_pk_a', trackSessions: false }, [
+    ['showMessage', 'welcome'],
+    ['identify', tokenFor('alice')],
+    ['track', 'Alice Event'],
+  ]);
+
+  vi.resetModules();
+  // As in a browser before anyone signs in: it settles only once a message shows.
+  const { Kirora: Sdk } = await import('../src/kirora.js');
+  vi.spyOn(Sdk.prototype, 'showMessage').mockReturnValue(new Promise(() => undefined));
+  vi.stubGlobal('window', globalThis);
+  vi.stubGlobal('kirora', snippet);
+  await import('../src/cdn.js');
+  const kirora = await replayed();
+  await kirora.flush();
+
+  expect(batches(server.requests)).toEqual([['alice', ['Alice Event']]]);
+  kirora.destroy();
+});
+
+it('pauses messages at once, though an identify() queued before is still under way', async () => {
+  fakeKirora();
+  const snippet = loaderSnippet(
+    {
+      clientKey: 'kirora_pk_a',
+      logLevel: 'none',
+      // The site's server is slow to answer.
+      fetchUserToken: () => new Promise(() => undefined),
+    },
+    [['identify'], ['pauseInApp']],
+  );
+  vi.resetModules();
+  const { Kirora: Sdk } = await import('../src/kirora.js');
+  const pause = vi.spyOn(Sdk.prototype, 'pauseInApp');
+  vi.stubGlobal('window', globalThis);
+  vi.stubGlobal('kirora', snippet);
+  await import('../src/cdn.js');
+  expect(pause).toHaveBeenCalledTimes(1);
+  // And one the page makes while the queue is still being replayed.
+  snippet.push(['pauseInApp', [], { at: Date.now(), href: '', title: '' }]);
+  expect(pause).toHaveBeenCalledTimes(2);
 });

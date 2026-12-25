@@ -73,9 +73,10 @@ createServer(async (request, response) => {
       .writeHead(303, { location: '/', 'set-cookie': 'demo_user=; Path=/; Max-Age=0' })
       .end();
   }
-  // The local build. On your own site, load kirora.min.js from the CDN and copy
-  // kirora-sw.js to your site's root.
-  if (pathname === '/kirora.min.js' || pathname === '/kirora-sw.js') {
+  // The local build: kirora.min.js, the in-app code it loads beside it, and the service
+  // worker. On your own site, load kirora.min.js from the CDN and copy kirora-sw.js to
+  // your site's root.
+  if (/^\/kirora[\w.-]*\.js$/.test(pathname)) {
     try {
       const file = readFileSync(new URL(pathname.slice(1), dist));
       return response.writeHead(200, { 'content-type': 'text/javascript' }).end(file);

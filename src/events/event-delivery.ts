@@ -242,7 +242,7 @@ export class EventDelivery {
       const outcome = await this.whileOnTheirWay(batch, hidden ? bytes : 0, async () => {
         const sent = await this.sendBatch(user, batch, hidden);
         // Still on their way until removed, so another send can't pick them up again.
-        if (sent.kind === 'settled') {
+        if (sent.kind === 'settled' || sent.kind === 'gone') {
           await this.queue.remove(sent.keys);
         }
         return sent;
@@ -254,6 +254,9 @@ export class EventDelivery {
       }
       if (outcome.kind === 'stop') {
         return;
+      }
+      if (outcome.kind === 'gone') {
+        continue;
       }
 
       // Past the event a split isolated, the rest go in full batches again.
@@ -325,10 +328,19 @@ export class EventDelivery {
 
     // The answer's Retry-After, for what it leaves unsettled.
     let retryAfterMs = 0;
+    let gone = new Set<string>();
     try {
       const sent = await this.api.request<unknown>('POST', '/events/batch', {
-        // Lets the server correct for clock skew.
-        body: { sentAt: new Date().toISOString(), events: batch },
+        body: () => {
+          // Another tab may have withdrawn consent while the token was waited for, which
+          // clears the queue, and may have given it again.
+          gone = this.queue.gone(batchKeys);
+          if (!this.consent.allowed || gone.size > 0) {
+            sending.abort();
+          }
+          // `sentAt` lets the server correct for clock skew.
+          return { sentAt: new Date().toISOString(), events: batch };
+        },
         keepalive,
         as: user,
         signal: sending.signal,
@@ -340,9 +352,10 @@ export class EventDelivery {
       this.log('debug', `Sent ${keys.size} events`);
       return { kind: 'settled', keys, retryAfterMs };
     } catch (error) {
-      // Cancelled on purpose, as consent was withdrawn: not a failure to retry.
+      // Cancelled on purpose, as consent was withdrawn: not a failure to retry. Given
+      // again, the events tracked since go on.
       if (sending.signal.aborted) {
-        return STOP;
+        return gone.size > 0 ? { kind: 'gone', keys: gone } : STOP;
       }
       return this.classifyFailure(user, error, batchKeys);
     } finally {
@@ -588,6 +601,8 @@ function blamesAnEvent(error: KiroraApiError): boolean {
  */
 type BatchOutcome =
   | { kind: 'settled'; keys: Set<string>; retryAfterMs: number }
+  /** Cancelled, as these no longer waited: the rest go in another batch at once. */
+  | { kind: 'gone'; keys: Set<string> }
   | { kind: 'split' }
   | { kind: 'stop' };
 
