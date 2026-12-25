@@ -154,6 +154,8 @@ workspace doesn't use in-app messages yet; it then stops until the tab closes. S
   the last one wins.
 - Calling `requestPushPermission()` or `setPushEnabled(true)` during `logout()` no
   longer registers the user who is signing out.
+- With the script tag, `logLevel: 'none'` now also hides errors from calls the page made
+  before the SDK loaded.
 
 ## 0.1.0
 

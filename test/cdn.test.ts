@@ -89,7 +89,6 @@ it('replays a logout before the calls after it, and carries on past a failed cal
     {
       clientKey: 'kirora_pk_a',
       trackSessions: false,
-      logLevel: 'none',
       fetchUserToken: () => Promise.reject(new Error('signed out')),
     },
     [
@@ -112,6 +111,24 @@ it('replays a logout before the calls after it, and carries on past a failed cal
   ]);
   expect(failed).toHaveBeenCalledWith('Kirora: identify failed', expect.anything());
   failed.mockRestore();
+});
+
+it("doesn't log a queued call that failed when logLevel is 'none'", async () => {
+  fakeKirora();
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const snippet = loaderSnippet(
+    {
+      clientKey: 'kirora_pk_a',
+      logLevel: 'none',
+      fetchUserToken: () => Promise.reject(new Error('signed out')),
+    },
+    [['identify']],
+  );
+  await loadCdn(snippet);
+  const kirora = await replayed();
+  expect(logged).not.toHaveBeenCalled();
+  logged.mockRestore();
+  kirora.destroy();
 });
 
 it('still takes calls made through the snippet once the backlog has replayed', async () => {
