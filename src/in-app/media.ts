@@ -207,8 +207,10 @@ export function drawVideo(
   let player: HTMLVideoElement | HTMLIFrameElement | undefined;
   let started = false;
   let completed = false;
-  /** The customer paused it: it doesn't start again by itself. */
-  let customerPaused = false;
+  /** The customer paused it, or it reached its end: it doesn't start again by itself. */
+  let waitsForCustomer = false;
+  /** It starts by itself, and half of it shows. */
+  let inView = false;
   let pausing = false;
 
   const showPoster = (playable: boolean) => {
@@ -275,8 +277,11 @@ export function drawVideo(
         }
         at = file.currentTime;
       });
+      file.addEventListener('play', () => {
+        waitsForCustomer = false;
+      });
       file.addEventListener('pause', () => {
-        customerPaused ||= !pausing && !file.ended;
+        waitsForCustomer ||= !pausing;
         pausing = false;
       });
       file.addEventListener('error', fail);
@@ -324,8 +329,14 @@ export function drawVideo(
   showPoster(true);
   poster.addEventListener('error', () => poster.remove(), { once: true });
 
-  // Stops in the background (clause 6.11).
-  const onVisibility = () => document.visibilityState === 'hidden' && pause();
+  // Stops in the background (clause 6.11), and goes on when the page is back.
+  const onVisibility = () => {
+    if (document.visibilityState === 'hidden') {
+      pause();
+    } else if (inView && !waitsForCustomer) {
+      start(true);
+    }
+  };
   document.addEventListener('visibilitychange', onVisibility);
   // Starts by itself, silent, only while half of it shows, and not for a customer who
   // asked for less motion or less data.
@@ -338,10 +349,11 @@ export function drawVideo(
       ? new IntersectionObserver(
           (entries) => {
             // The latest: a busy page is told several at once.
-            if (entries[entries.length - 1]!.intersectionRatio < 0.5) {
+            inView = entries[entries.length - 1]!.intersectionRatio >= 0.5;
+            if (inView) {
+              onVisibility();
+            } else {
               pause();
-            } else if (!customerPaused && document.visibilityState === 'visible') {
-              start(true);
             }
           },
           { threshold: 0.5 },
