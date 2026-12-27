@@ -76,7 +76,7 @@ export class InApp {
       if (session?.user.subject === user.subject) {
         this.endSession();
       } else if (session) {
-        this.signOut(session.user.subject);
+        void this.signOut(session.user.subject);
       }
       const visitorToken =
         this.deps.siteStorage.getItem(
@@ -155,18 +155,22 @@ export class InApp {
 
   /**
    * The user signs out: the stream closes, the message on screen goes, and their held
-   * deliveries and unsent reports are forgotten (clause 17.5).
+   * deliveries and unsent reports are forgotten (clause 17.5). With a `deadline`,
+   * settles once the inbox changes they made are sent, or dropped then.
    */
-  signOut(subject: string): void {
+  signOut(subject: string, deadline?: number): Promise<void> | undefined {
+    let sent: Promise<void> | undefined;
     // Not a newer sign-in's session, which outlives an earlier user's logout().
     if (this.session?.user.subject === subject) {
       // Who they were before signing in goes with them: the next visitor isn't them.
       this.session.forgetVisitor();
+      sent = deadline === undefined ? undefined : this.session.inbox.finish(deadline);
       this.endSession();
     }
     this.reports.forget(subject);
     forgetSaved(this.deps.api.namespace, subject);
     this.deps.inboxChanged();
+    return sent;
   }
 
   /** `destroy()`: closes the stream and takes the message off screen, keeping reports. */
@@ -303,6 +307,7 @@ export class InApp {
   hidden(): void {
     this.reports.storeNow();
     this.session?.timing.save();
+    this.session?.inbox.sendWaiting();
   }
 
   /** The site recorded an event, which may start a waiting message (clause 4.5). */

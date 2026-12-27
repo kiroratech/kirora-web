@@ -1271,11 +1271,9 @@ export class Session {
         break;
       }
       case 'notYet': {
-        const retryAt = Date.parse(answer.retryAt ?? '');
-        // Kirora's time, read against Kirora's clock.
-        held.notBefore = Number.isNaN(retryAt)
-          ? Date.now() + RETRY_MS
-          : retryAt - this.clockOffset;
+        // Kirora's time, read against Kirora's clock; never at once, even if it has passed.
+        const retryAt = (Date.parse(answer.retryAt ?? '') || 0) - this.clockOffset;
+        held.notBefore = Math.max(retryAt, Date.now() + RETRY_MS);
         return;
       }
       default:

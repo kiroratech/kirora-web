@@ -144,7 +144,7 @@ export class LazyInApp {
     // previous user's messages still go.
     if (this.disabledThisSession()) {
       if (this.user && this.user.subject !== user.subject) {
-        this.signOut(this.user.subject);
+        void this.signOut(this.user.subject);
       }
       return;
     }
@@ -180,8 +180,11 @@ export class LazyInApp {
     this.visitorWanted = false;
   }
 
-  /** `subject` signs out; a newer sign-in by someone else is left alone. */
-  signOut(subject: string): void {
+  /**
+   * `subject` signs out; a newer sign-in by someone else is left alone. With a `deadline`,
+   * settles once their inbox changes are sent, or dropped then.
+   */
+  signOut(subject: string, deadline?: number): Promise<void> | undefined {
     if (this.user?.subject === subject) {
       this.user = undefined;
       this.openInboxUntil = 0;
@@ -192,17 +195,16 @@ export class LazyInApp {
         );
       }
     }
-    this.guarded((inApp) => inApp.signOut(subject));
+    return this.guarded((inApp) => inApp.signOut(subject, deadline));
   }
 
   /** In-app code that fails is logged: signing in and out go on without it. */
-  private guarded(call: (inApp: InApp) => void): void {
+  private guarded<T>(call: (inApp: InApp) => T): T | undefined {
     try {
-      if (this.inApp) {
-        call(this.inApp);
-      }
+      return this.inApp && call(this.inApp);
     } catch (error) {
       this.deps.log('error', 'In-app messages failed', error);
+      return undefined;
     }
   }
 

@@ -4214,8 +4214,10 @@ describe('in-app messages', () => {
     const site = inAppSite();
     const kirora = await signedIn(site);
 
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     let answers: unknown[] = [
-      { decision: 'notYet', retryAt: new Date(Date.now() + 100).toISOString() },
+      // Passed already: a retryAt too soon would have it ask without a pause.
+      { decision: 'notYet', retryAt: new Date(Date.now() - 1_000).toISOString() },
       { decision: 'showRevised', delivery: signInModal({ revision: 2 }) },
     ];
     site.confirm = () => ({
@@ -4224,8 +4226,11 @@ describe('in-app messages', () => {
     });
     site.stream('delivery', signInModal());
     await vi.waitFor(() => expect(site.confirms()).toHaveLength(1));
-    expect(screen.drawn).toHaveLength(0);
-    // Asked again once retryAt has passed, and drawn as the revision Kirora sent.
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(site.confirms()).toHaveLength(1);
+    // Asked again after 5 seconds, and drawn as the revision Kirora sent.
+    await vi.advanceTimersByTimeAsync(1_000);
+    vi.useRealTimers();
     await vi.waitFor(() => expect(screen.drawn).toHaveLength(1));
     expect(site.confirms()).toHaveLength(2);
     screen.drawn[0]!.handlers.activate('mine', [{ type: 'dismiss' }]);
@@ -4871,10 +4876,14 @@ describe('in-app messages', () => {
         }),
       );
       const first = kirora.markInboxMessageRead('msg_a', true);
-      await kirora.markInboxMessageRead('msg_a', false);
-      await kirora.markInboxMessageRead('msg_a', true);
+      const later = [
+        kirora.markInboxMessageRead('msg_a', false),
+        kirora.markInboxMessageRead('msg_a', true),
+      ];
       fail();
       await expect(first).rejects.toThrow();
+      // A change that fails doesn't stop the next.
+      await Promise.all(later);
 
       expect(kirora.getInboxMessages()[0]!.read).toBe(true);
       const heard = vi.fn<InboxListener>();
@@ -4918,31 +4927,6 @@ describe('in-app messages', () => {
       kirora.destroy();
     });
 
-    it('keeps a read that Kirora took when an older read call for it fails', async () => {
-      const site = inAppSite();
-      const kirora = await signedIn(site);
-      connectWith(site, 1);
-      site.stream('inbox', entry('a', 1));
-      site.stream('ready', { stateVersion: 1 });
-      await vi.waitFor(() => expect(kirora.getInboxMessages()).toHaveLength(1));
-      const reads = () => site.sent.filter(({ path }) => path === '/inbox/msg_a/read');
-      let refuse!: (response: Response) => void;
-      site.held.set('/inbox/msg_a/read', new Promise((resolve) => (refuse = resolve)));
-      const older = kirora.markInboxMessageRead('msg_a', true);
-      await vi.waitFor(() => expect(reads()).toHaveLength(1));
-      let take!: (response: Response) => void;
-      site.held.set('/inbox/msg_a/read', new Promise((resolve) => (take = resolve)));
-      const newer = kirora.markInboxMessageRead('msg_a', true);
-      await vi.waitFor(() => expect(reads()).toHaveLength(2));
-
-      take(Response.json({ data: { unreadCount: 0 } }));
-      await newer;
-      refuse(new Response(null, { status: 500 }));
-      await expect(older).rejects.toThrow();
-      expect(kirora.getInboxMessages()[0]!.read).toBe(true);
-      kirora.destroy();
-    });
-
     it('goes back to what Kirora last took when changes made together are refused', async () => {
       const site = inAppSite();
       const kirora = await signedIn(site);
@@ -4964,7 +4948,6 @@ describe('in-app messages', () => {
         kirora.markAllInboxMessagesRead(),
         kirora.markInboxMessageRead('msg_a', true),
       ];
-      await vi.waitFor(() => expect(site.held.size).toBe(0));
       for (const [index, change] of changes.entries()) {
         refuse[index]!();
         await expect(change).rejects.toThrow();
@@ -5023,8 +5006,7 @@ describe('in-app messages', () => {
       const kirora = await signedIn(site);
       const counts: number[] = [];
       kirora.addInboxListener(({ unreadCount }) => counts.push(unreadCount));
-      for (const deleteFirst of [true, false]) {
-        const id = deleteFirst ? 'a' : 'b';
+      for (const id of ['a', 'b']) {
         connectWith(site, 1);
         site.stream('inbox', entry(id, 1));
         site.stream('ready', { stateVersion: 1 });
@@ -5046,8 +5028,7 @@ describe('in-app messages', () => {
           kirora.markInboxMessageRead(`msg_${id}`, true),
           kirora.deleteInboxMessage(`msg_${id}`),
         ];
-        await vi.waitFor(() => expect(site.held.size).toBe(0));
-        for (const index of deleteFirst ? [1, 0] : [0, 1]) {
+        for (const index of [0, 1]) {
           refuse[index]!();
           await expect(changes[index]).rejects.toThrow();
         }
@@ -5279,19 +5260,18 @@ describe('in-app messages', () => {
       const heard = vi.fn<InboxListener>();
       kirora.addInboxListener(heard);
       const refuse: ((response: Response) => void)[] = [];
-      const readAll = async () => {
+      const readAll = () => {
         site.held.set('/inbox/read-all', new Promise((resolve) => refuse.push(resolve)));
-        const reading = kirora.markAllInboxMessagesRead();
-        await vi.waitFor(() => expect(site.held.size).toBe(0));
-        return { reading };
+        return kirora.markAllInboxMessagesRead();
       };
-      const first = await readAll();
+      const first = readAll();
+      await vi.waitFor(() => expect(site.held.size).toBe(0));
       site.stream('inbox', { ...entry('b', 0), unreadCount: 2 });
       await vi.waitFor(() => expect(kirora.getInboxMessages()).toHaveLength(2));
-      const second = await readAll();
+      const second = readAll();
       refuse.forEach((give) => give(new Response(null, { status: 503 })));
-      await expect(first.reading).rejects.toThrow();
-      await expect(second.reading).rejects.toThrow();
+      await expect(first).rejects.toThrow();
+      await expect(second).rejects.toThrow();
       expect(heard.mock.lastCall![0].unreadCount).toBe(2);
       expect(kirora.getInboxMessages().map(({ read }) => read)).toEqual([false, false]);
     });
@@ -5511,6 +5491,69 @@ describe('in-app messages', () => {
         'msg_old',
       ]);
       kirora.destroy();
+    });
+
+    it('sends changes in the order made, and logout() lets them go first', async () => {
+      const site = inAppSite();
+      const kirora = await signedIn(site);
+      connectWith(site, 1);
+      site.stream('inbox', entry('a', 1));
+      site.stream('ready', { stateVersion: 1 });
+      await vi.waitFor(() => expect(kirora.getInboxMessages()).toHaveLength(1));
+      let answer!: (response: Response) => void;
+      site.held.set('/inbox/msg_a/read', new Promise((resolve) => (answer = resolve)));
+      const reads = () =>
+        site.sent
+          .filter(({ path }) => path === '/inbox/msg_a/read')
+          .map(({ body }) => (body as { read?: boolean }).read);
+
+      const changes = [
+        kirora.markInboxMessageRead('msg_a', true),
+        kirora.markInboxMessageRead('msg_a', false),
+      ];
+      const signedOut = kirora.logout();
+      await aMoment();
+      expect(reads()).toEqual([true]);
+      answer(Response.json({ data: { unreadCount: 0 } }));
+      await Promise.all([...changes, signedOut]);
+      expect(reads()).toEqual([true, false]);
+    });
+
+    it("makes a change called during an identify() before the next user's sign-in", async () => {
+      const site = inAppSite();
+      const kirora = await signedIn(site, {
+        // Alice's new token never comes.
+        fetchUserToken: () => new Promise(() => undefined),
+      });
+      connectWith(site, 1);
+      site.stream('inbox', entry('a', 1));
+      site.stream('ready', { stateVersion: 1 });
+      await vi.waitFor(() => expect(kirora.getInboxMessages()).toHaveLength(1));
+
+      void kirora.identify();
+      const reading = kirora.markAllInboxMessagesRead();
+      await kirora.identify(tokenFor('bob'));
+      await reading;
+      expect(
+        site.sent
+          .filter(({ path }) => path === '/inbox/read-all')
+          .map(({ authorization }) => authorization),
+      ).toEqual([`Bearer ${tokenFor('alice')}`]);
+    });
+
+    it('does not open an inbox that was closed while a sign-in was under way', async () => {
+      const site = inAppSite();
+      const kirora = await signedIn(site);
+      const { inApp } = kirora as unknown as {
+        inApp: { showInbox(open: boolean): void };
+      };
+      const show = vi.spyOn(inApp, 'showInbox');
+      const signingIn = kirora.identify(tokenFor('alice'));
+      kirora.openInbox();
+      kirora.closeInbox();
+      await signingIn;
+      await aMoment();
+      expect(show.mock.calls.map(([open]) => open)).toEqual([false]);
     });
 
     it('rejects a change it cannot make', async () => {

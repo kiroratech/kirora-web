@@ -87,6 +87,12 @@ export class Kirora {
   private signIns: Promise<void> = Promise.resolve();
   /** How many of them haven't settled yet. */
   private signingIn = 0;
+  /** Numbers identify() and logout() calls, so an inbox change knows which came before it. */
+  private signInCalls = 0;
+  /** Inbox changes waiting for the calls before them to settle, in order. */
+  private readonly inboxChanges: { call: number; make: () => void }[] = [];
+  /** Numbers openInbox() and closeInbox() calls: the latest wins. */
+  private inboxPanelCalls = 0;
   /** Cleans in-app storage, whether in-app is on or off, its code loaded or not. */
   private readonly cleanInApp: (keep: CleanupReason) => void;
   /** A check whether to start a visitor is due (see `startVisitorIfAllowed`). */
@@ -321,9 +327,10 @@ export class Kirora {
       throw new KiroraError(this.api.urlProblem);
     }
     this.inApp?.holdVisitor();
+    const call = ++this.signInCalls;
     try {
       await this.trackSignIn(
-        this.identity.signIn(userTokenOf(userToken), () => this.onSignedIn()),
+        this.identity.signIn(userTokenOf(userToken), () => this.onSignedIn(call)),
       );
     } catch (error) {
       // Nobody signed in after all: they may still be a visitor.
@@ -375,10 +382,10 @@ export class Kirora {
    * page stays open.
    */
   logout(): Promise<void> {
-    return this.trackSignIn(this.signOut());
+    return this.trackSignIn(this.signOut(++this.signInCalls));
   }
 
-  private async signOut(): Promise<void> {
+  private async signOut(call: number): Promise<void> {
     if (this.destroyed) {
       return;
     }
@@ -404,6 +411,7 @@ export class Kirora {
     if (!settled && !newerSignIn) {
       this.identity.abandonSignIn();
     }
+    this.makeInboxChanges(call - 1);
 
     // The user a sign-in under way when logout() was called set, or failing that whoever
     // was signed in then. A sign-in started since is newer, so it stays.
@@ -429,8 +437,9 @@ export class Kirora {
     // The outgoing user's messages go at once, from the screen and the device; unless
     // they've signed in again since, when all of it is theirs still.
     const { user: now } = this.identity;
+    let inboxSent: Promise<void> | undefined;
     if (now === user || now?.subject !== user.subject) {
-      this.inApp?.signOut(user.subject);
+      inboxSent = this.inApp?.signOut(user.subject, deadline);
       this.cleanInApp({
         signingOut: user.subject,
         stays: now === user ? undefined : now?.subject,
@@ -441,6 +450,7 @@ export class Kirora {
       const [sent] = await Promise.all([
         settledBy(this.delivery.flush(), deadline),
         settledBy(this.push.detach(user, deadline), deadline),
+        inboxSent,
       ]);
       if (!sent) {
         this.log(
@@ -616,11 +626,18 @@ export class Kirora {
    */
   openInbox(): void {
     const until = Date.now() + STREAM_WAIT_MS;
-    void this.asSignedIn(() => this.inApp?.showInbox(true, until));
+    const call = ++this.inboxPanelCalls;
+    void this.asSignedIn(() => {
+      // Closed since: this one came too late.
+      if (call === this.inboxPanelCalls) {
+        this.inApp?.showInbox(true, until);
+      }
+    });
   }
 
   closeInbox(): void {
-    void this.asSignedIn(() => this.inApp?.showInbox(false));
+    this.inboxPanelCalls++;
+    this.inApp?.showInbox(false);
   }
 
   /**
@@ -670,7 +687,7 @@ export class Kirora {
    * loaded, or for an unknown message.
    */
   async markInboxMessageRead(messageId: string, read: boolean): Promise<void> {
-    await this.asSignedIn(() => {
+    await this.changeInbox(() => {
       const inbox = this.loadedInbox();
       if (!inbox.has(String(messageId))) {
         throw new KiroraError(`no inbox message ${messageId}`);
@@ -693,7 +710,7 @@ export class Kirora {
 
   /** Marks every message read. Rejects when Kirora can't be reached. */
   async markAllInboxMessagesRead(): Promise<void> {
-    await this.asSignedIn(() => this.loadedInbox().markAllRead());
+    await this.changeInbox(() => this.loadedInbox().markAllRead());
   }
 
   /**
@@ -701,7 +718,37 @@ export class Kirora {
    * workspace doesn't allow deleting, or the message is transactional.
    */
   async deleteInboxMessage(messageId: string): Promise<void> {
-    await this.asSignedIn(() => this.loadedInbox().remove(String(messageId)));
+    await this.changeInbox(() => this.loadedInbox().remove(String(messageId)));
+  }
+
+  /**
+   * Makes a change to the inbox of whoever is signed in, or of whoever the identify()
+   * under way signs in: at once, or once the calls before it settle, and always before a
+   * later identify() or logout() changes the user. Changes keep the order they were made.
+   */
+  private changeInbox<T>(change: () => T | Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const call = this.signInCalls;
+      const make = () => {
+        (async () => change())().then(resolve, (error: unknown) =>
+          // The script tag's in-app file has its own copy of the error classes.
+          reject(asKiroraError(error)),
+        );
+      };
+      if (!this.signingIn && !this.inboxChanges.length) {
+        make();
+        return;
+      }
+      this.inboxChanges.push({ call, make });
+      void this.signIns.then(() => this.makeInboxChanges(call));
+    });
+  }
+
+  /** Makes the inbox changes still waiting from up to the sign-in or sign-out `call`. */
+  private makeInboxChanges(call: number): void {
+    while (this.inboxChanges[0] && this.inboxChanges[0].call <= call) {
+      this.inboxChanges.shift()!.make();
+    }
   }
 
   /** The signed-in user's inbox, once it has loaded; a change asked for before fails. */
@@ -720,7 +767,7 @@ export class Kirora {
    * the click.
    */
   openInboxMessage(messageId: string, button?: 'primary' | 'secondary'): void {
-    this.asSignedIn(() =>
+    this.changeInbox(() =>
       this.inApp?.inbox?.open(
         String(messageId),
         button === 'primary' || button === 'secondary' ? button : undefined,
@@ -974,8 +1021,9 @@ export class Kirora {
   }
 
   /** Once signed in: adopt and send what waits, and register this browser for push. */
-  private async onSignedIn(): Promise<void> {
+  private async onSignedIn(call: number): Promise<void> {
     const { user } = this.identity;
+    this.makeInboxChanges(call - 1);
     // The new user's messages at once, and the previous user's gone: not after the events
     // below, which may wait on another tab.
     if (user && !this.destroyed) {

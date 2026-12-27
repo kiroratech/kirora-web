@@ -288,4 +288,42 @@ describe('the debug log', () => {
       expect.stringContaining('inbox settings are not valid'),
     );
   });
+
+  it('sends one change at a time, and what waits at once when the page is hidden', async () => {
+    const { inbox, calls, shown } = connected([entry(5), entry(4)], 2);
+    quietly(inbox.markRead('m5', true));
+    quietly(inbox.markRead('m5', true));
+    quietly(inbox.markRead('m4', true));
+    expect(calls).toHaveLength(1);
+    inbox.sendWaiting();
+    expect(calls).toHaveLength(3);
+    // Answered out of order: a read that Kirora took outlasts an older one's refusal.
+    await calls[1]!.answer({ unreadCount: 1 });
+    await calls[0]!.refuse();
+    await calls[2]!.answer({ unreadCount: 0 });
+    expect(shown()).toEqual([0, 'm5 read', 'm4 read']);
+    quietly(inbox.markRead('m4', false));
+    expect(calls).toHaveLength(4);
+  });
+
+  it('brings a message back unread when its deletion is refused before its read', async () => {
+    const { inbox, calls, shown } = connected([entry(5)], 1);
+    quietly(inbox.markRead('m5', true));
+    quietly(inbox.remove('m5'));
+    inbox.sendWaiting();
+    await calls[1]!.refuse();
+    await calls[0]!.refuse();
+    expect(shown()).toEqual([1, 'm5 new']);
+  });
+
+  it('drops the changes still waiting when logout() runs out of time', async () => {
+    const { inbox, calls } = connected([entry(5)], 1);
+    quietly(inbox.markRead('m5', true));
+    const waiting = inbox.markRead('m5', false);
+    const dropped = expect(waiting).rejects.toThrow('signed out');
+    await inbox.finish(Date.now() + 20);
+    await dropped;
+    await calls[0]!.answer();
+    expect(calls).toHaveLength(1);
+  });
 });

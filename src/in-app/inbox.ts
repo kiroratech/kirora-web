@@ -6,7 +6,7 @@ import { isApiError } from '../errors.js';
 import type { SignedInUser } from '../identity/identity.js';
 import type { InboxMessage } from '../types.js';
 import type { Log } from '../utils/log.js';
-import { MAX_TIMER_MS } from '../utils/timeout.js';
+import { MAX_TIMER_MS, settledBy } from '../utils/timeout.js';
 import {
   checkInboxEntry,
   checkInboxSettings,
@@ -89,6 +89,12 @@ export class Inbox {
   /** The latest change made here, and how many are still unanswered. */
   private latest = 0;
   private unanswered = 0;
+  /** Changes waiting their turn, each sent or dropped when called. */
+  private readonly waiting: ((dropped?: boolean) => void)[] = [];
+  /** How many are being sent: one at a time, unless the page is going. */
+  private sending = 0;
+  /** Settles once every change made so far has been answered or dropped. */
+  private allSent: Promise<unknown> = Promise.resolve();
   /** Read changes and deletions made while a full Connect's entries arrive. */
   private connectChanges = new Map<string, boolean | 'deleted'>();
   /** When the full Connect whose entries are arriving began. */
@@ -618,7 +624,7 @@ export class Inbox {
     this.unanswered++;
     let answer: { unreadCount?: number } | undefined;
     try {
-      answer = await send();
+      answer = await this.inTurn(send);
     } catch (error) {
       undo();
       this.unanswered--;
@@ -647,6 +653,47 @@ export class Inbox {
     if (this.unreadCount !== shown) {
       this.changed();
     }
+  }
+
+  /**
+   * Sends a change once those before it are answered, as Kirora keeps the last to arrive;
+   * at once when there are none, so it goes even if the page does.
+   */
+  private inTurn<T>(send: () => Promise<T>): Promise<T> {
+    const sent = new Promise<T>((resolve, reject) => {
+      const take = (dropped?: boolean) => {
+        if (dropped) {
+          reject(new Error('signed out before it was sent'));
+          return;
+        }
+        this.sending++;
+        void send()
+          .then(resolve, reject)
+          .then(() => {
+            if (--this.sending === 0) {
+              this.waiting.shift()?.();
+            }
+          });
+      };
+      if (this.sending) {
+        this.waiting.push(take);
+      } else {
+        take();
+      }
+    });
+    this.allSent = Promise.allSettled([this.allSent, sent]);
+    return sent;
+  }
+
+  /** The page may be closing: what waits its turn goes now, still in order. */
+  sendWaiting(): void {
+    this.waiting.splice(0).forEach((take) => take());
+  }
+
+  /** `logout()`: waits for the changes made until `deadline`, then drops those unsent. */
+  async finish(deadline: number): Promise<void> {
+    await settledBy(this.allSent, deadline);
+    this.waiting.splice(0).forEach((take) => take(true));
   }
 
   /** Notes a change made while a full Connect's entries arrive, for `ready` to keep. */
