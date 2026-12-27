@@ -187,6 +187,27 @@ it('goes on past a queued showMessage(), which waits until a user signs in', asy
   kirora.destroy();
 });
 
+it('sets the colours at once, though an identify() queued before is still under way', async () => {
+  fakeKirora();
+  const snippet = loaderSnippet(
+    {
+      clientKey: 'kirora_pk_a',
+      logLevel: 'none',
+      fetchUserToken: () => new Promise(() => undefined),
+    },
+    [['identify'], ['setColorScheme', 'dark'], ['setInboxTheme', { shadow: 'none' }]],
+  );
+  vi.resetModules();
+  const { Kirora: Sdk } = await import('../src/kirora.js');
+  const scheme = vi.spyOn(Sdk.prototype, 'setColorScheme');
+  const theme = vi.spyOn(Sdk.prototype, 'setInboxTheme');
+  vi.stubGlobal('window', globalThis);
+  vi.stubGlobal('kirora', snippet);
+  await import('../src/cdn.js');
+  expect(scheme).toHaveBeenCalledWith('dark');
+  expect(theme).toHaveBeenCalledWith({ shadow: 'none' });
+});
+
 it('pauses messages at once, though an identify() queued before is still under way', async () => {
   fakeKirora();
   const snippet = loaderSnippet(

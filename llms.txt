@@ -278,8 +278,11 @@ the developer wants them. If not, add
   different layout.
 - The inbox looks as the workspace's theme in Kirora says. If the developer wants it to
   match their site differently, set `inboxTheme` (colours, `fontFamily`, `baseFontSize`,
-  `borderRadius`, `panelWidth`, `shadow`, `mode`). If the site has its own dark-mode
-  switch, call `kirora.setInboxTheme({ ...theme, mode: 'dark' })` when it changes.
+  `borderRadius`, `panelWidth`, `shadow`).
+- Messages and the inbox are light by default, whatever the visitor's device. If the site
+  follows the device's dark mode, set `colorScheme: 'system'`. If it has its own dark mode
+  switch, set `colorScheme` to the current choice on each page load, and call
+  `kirora.setColorScheme('dark')` or `('light')` when it changes.
 
 ## Step 8: check it works
 

@@ -315,22 +315,35 @@ leaves out any other.
 
 The inbox takes its look from your workspace's theme in Kirora. To change it in code,
 set `inboxTheme`: colours (one hex value for both modes, or `{ light, dark }`),
-`fontFamily`, `baseFontSize`, `borderRadius`, `panelWidth`, `shadow`, and `mode` for a
-site with its own dark-mode switch. Anything you leave out keeps the workspace's value.
-Call `setInboxTheme()` to change it later:
+`fontFamily`, `baseFontSize`, `borderRadius`, `panelWidth`, `shadow`, and `mode`
+(`light`, `dark` or `system`) for an inbox drawn differently from the messages. Anything
+you leave out keeps the workspace's value, and the inbox follows `colorScheme`. Call
+`setInboxTheme()` to change it later:
 
 ```ts
 const kirora = new Kirora({
   clientKey: 'kirora_pk_…',
   inboxTheme: { colors: { accent: '#7C3AED' }, fontFamily: 'Inter', panelWidth: 380 },
 });
-darkModeSwitch.addEventListener('change', () =>
-  kirora.setInboxTheme({
-    colors: { accent: '#7C3AED' },
-    mode: darkModeSwitch.checked ? 'dark' : 'light',
-  }),
-);
+kirora.setInboxTheme({ colors: { accent: '#0F766E' } });
 ```
+
+**Light and dark mode.** In-app messages and the inbox are light by default, even when the
+visitor's device is in dark mode, so a light site never shows a dark message. If your site
+follows the device, set `colorScheme: 'system'`. If it's always dark, set `'dark'`. If it
+has its own dark mode switch, start with the visitor's choice and call `setColorScheme()`
+when it changes:
+
+```ts
+const scheme = () => (darkModeSwitch.checked ? 'dark' : 'light');
+const kirora = new Kirora({ clientKey: 'kirora_pk_…', colorScheme: scheme() });
+darkModeSwitch.addEventListener('change', () => kirora.setColorScheme(scheme()));
+```
+
+A message on screen changes at once and keeps what the customer entered. The SDK doesn't
+remember the choice, so set it on each page load. Custom HTML in a message doesn't follow
+`colorScheme`: it uses its own styles, and its `prefers-color-scheme` rules follow the
+visitor's device.
 
 **Tracking consent.** Messages are shown with or without tracking consent: they are part
 of your site, like any other page content. Without consent, the SDK doesn't collect or
@@ -373,6 +386,7 @@ allows `'unsafe-inline'`.
 | `allowCustomHtml`        | `boolean`                                                   | `false`                               |
 | `inboxButton`            | `boolean`                                                   | `true`                                |
 | `inboxTheme`             | `KiroraInboxTheme`                                          | none: your workspace's theme          |
+| `colorScheme`            | `'light' \| 'dark' \| 'system'`                             | `'light'`                             |
 | `logLevel`               | `'none' \| 'error' \| 'debug'`                              | `'error'`                             |
 | `apiUrl`                 | `string`                                                    | `https://api.kirora.io`               |
 | `beforeSend`             | `(event) => event \| null`                                  | none: events are sent as collected    |
@@ -404,6 +418,7 @@ when the user's token fails in the background, where no method call would
 | `showMessage(campaignId)`                   | `Promise<void>`           | Shows a campaign set to show on demand now. Rejects with Kirora's error                |
 | `openInbox()` / `closeInbox()`              | `void`                    | Opens or closes the inbox panel                                                        |
 | `setInboxTheme(theme?)`                     | `void`                    | Replaces `inboxTheme` and redraws an open inbox. Without a theme, uses the workspace's |
+| `setColorScheme(scheme)`                    | `void`                    | Replaces `colorScheme`. A message on screen and an open inbox change at once           |
 | `addInboxListener(listener)`                | `void`                    | Hears the unread count, the inbox messages and `hasMore`, at once and on every change  |
 | `removeInboxListener(listener)`             | `void`                    | Stops a listener hearing the inbox                                                     |
 | `getInboxMessages()`                        | `InboxMessage[]`          | The inbox messages, newest first                                                       |

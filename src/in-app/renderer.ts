@@ -27,7 +27,13 @@ import {
   tintOnInteraction,
   TRANSITION_MS,
 } from './dom.js';
-import { FOCUSABLE, focusGuard, focusWithoutScrolling, trapTab } from './focus.js';
+import {
+  FOCUSABLE,
+  focusGuard,
+  focusWithoutScrolling,
+  isComposing,
+  trapTab,
+} from './focus.js';
 import { lockScroll } from './scroll-lock.js';
 import { isPageHidden } from '../utils/page-hidden.js';
 import { anchorOf, type Component, type Delivery, type Gradient } from './delivery.js';
@@ -161,13 +167,13 @@ export function drawMessage(
   shadow.append(backdrop);
 
   // Each theme colour as a variable for the current mode, changed with it (clause 8.2).
-  const dark = matchMedia('(prefers-color-scheme: dark)');
+  const { colorMode } = handlers;
   const useMode = () => {
-    for (const [name, value] of colorVariables(theme, dark.matches)) {
+    for (const [name, value] of colorVariables(theme, colorMode.isDark())) {
       backdrop.style.setProperty(name, value);
     }
     // The browser draws its own controls, such as a dropdown's list, to match.
-    backdrop.style.setProperty('color-scheme', dark.matches ? 'dark' : 'light');
+    backdrop.style.setProperty('color-scheme', colorMode.isDark() ? 'dark' : 'light');
   };
   useMode();
 
@@ -231,7 +237,7 @@ export function drawMessage(
     // A tooltip's shadow follows the outline of its body and arrow together (the
     // dashboard's look): one drop-shadow on what holds both, none on the body.
     if (tooltip) {
-      backdrop.style.filter = dark.matches
+      backdrop.style.filter = colorMode.isDark()
         ? 'drop-shadow(0 12px 16px rgba(0,0,0,.45))'
         : 'drop-shadow(0 12px 16px rgba(10,14,24,.18)) drop-shadow(0 2px 3px rgba(10,14,24,.08))';
       return;
@@ -239,7 +245,7 @@ export function drawMessage(
     modal.style.boxShadow =
       inline || filling
         ? ''
-        : dark.matches
+        : colorMode.isDark()
           ? '0 12px 32px rgba(0,0,0,.5),0 0 0 1px var(--k-text-8)'
           : SHADOWS.large;
   };
@@ -395,7 +401,7 @@ export function drawMessage(
     lift();
     paintClose();
   };
-  dark.addEventListener('change', modeChanged);
+  const stopFollowingMode = colorMode.follow(modeChanged);
 
   if (display.dismissOnOutsideTap) {
     backdrop.addEventListener('click', (event) => {
@@ -407,6 +413,9 @@ export function drawMessage(
   // Escape closes a message that can be closed, while the focus is inside it; Tab stays
   // inside a modal or fullscreen one (clause 16).
   backdrop.addEventListener('keydown', (event) => {
+    if (isComposing(event)) {
+      return;
+    }
     if (event.key === 'Escape' && (interrupting || closable)) {
       event.stopPropagation();
       handlers.close(false);
@@ -660,7 +669,7 @@ export function drawMessage(
       inViewObserver?.disconnect();
       resized?.disconnect();
       stopFollowing?.();
-      dark.removeEventListener('change', modeChanged);
+      stopFollowingMode();
       hidden.forEach((element) => element.removeAttribute('aria-hidden'));
       unlockScroll?.();
       // Back where it was, if the message took the focus or the customer had moved it
@@ -1175,7 +1184,7 @@ export function drawMessage(
     if (!fill || fill === 'background') {
       return undefined;
     }
-    const mode = dark.matches ? 'dark' : 'light';
+    const mode = colorMode.isDark() ? 'dark' : 'light';
     const hex = (name: string) =>
       name.startsWith('#') ? name : theme.colors[name]?.[mode];
     const behind = hex(fill);

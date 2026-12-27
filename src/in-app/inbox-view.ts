@@ -26,6 +26,7 @@ import {
 } from './dom.js';
 import { focusWithoutScrolling, trapTab } from './focus.js';
 import type { Inbox } from './inbox.js';
+import type { ColorMode } from './color-mode.js';
 import type { InboxTheme } from './inbox-theme.js';
 import { watchDocument } from './placements.js';
 import { sentOn, sentWhen } from './sent-when.js';
@@ -35,6 +36,8 @@ import type { Log } from '../utils/log.js';
 const SLOT = '[data-kirora-inbox]';
 /** Where a site places the inbox list in its own page. */
 const LIST = '[data-kirora-inbox-list]';
+/** A page may add either to an element it already has. */
+const SLOT_ATTRIBUTES = ['data-kirora-inbox', 'data-kirora-inbox-list'];
 const BELL = 'M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0';
 const ENVELOPE =
   'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm17 1-9 7-9-7';
@@ -181,8 +184,8 @@ export class InboxView {
   private drawnAs: string | undefined;
   private stopWatching: (() => void) | undefined;
   private destroyed = false;
-  /** Dark mode, read once something is drawn. */
-  private darkMode: MediaQueryList | undefined;
+  /** Follows changes of colour mode, once something is drawn. */
+  private followingMode = false;
   private readonly stops: (() => void)[] = [];
   /** A message's options, while open. */
   private menu: { element: HTMLElement; opener: HTMLElement } | undefined;
@@ -211,6 +214,7 @@ export class InboxView {
     /** The `inboxButton` option. */
     private readonly withButton: boolean,
     private readonly log: Log,
+    private readonly colorMode: ColorMode,
     /** For an inbox list in the site's page: its element, which it fills, */
     private readonly container?: Element,
     /** and the view that owns it, whose look it has and which tells it of changes. */
@@ -219,17 +223,6 @@ export class InboxView {
     if (!container) {
       inbox.onStatus = () => this.update();
     }
-  }
-
-  private get dark(): MediaQueryList {
-    if (!this.darkMode) {
-      const dark = matchMedia('(prefers-color-scheme: dark)');
-      const changed = () => this.update();
-      dark.addEventListener('change', changed);
-      this.stops.push(() => dark.removeEventListener('change', changed));
-      this.darkMode = dark;
-    }
-    return this.darkMode;
   }
 
   /** `inboxTheme` and `setInboxTheme()`: drawn again with it at once. */
@@ -292,10 +285,13 @@ export class InboxView {
     );
   }
 
-  /** Dark, as `inboxTheme` sets it or else as the system is. */
+  /** Dark, as `inboxTheme` sets it or else as `colorScheme` does. */
   private get isDark(): boolean {
-    const mode = this.look?.mode;
-    return mode ? mode === 'dark' : this.dark.matches;
+    if (!this.followingMode) {
+      this.followingMode = true;
+      this.stops.push(this.colorMode.follow(() => this.update()));
+    }
+    return this.colorMode.isDark(this.look?.mode);
   }
 
   /**
@@ -442,7 +438,7 @@ export class InboxView {
     found.forEach((element) => {
       let view = this.listViews.get(element);
       if (!view) {
-        view = new InboxView(this.inbox, false, this.log, element, this);
+        view = new InboxView(this.inbox, false, this.log, this.colorMode, element, this);
         this.listViews.set(element, view);
       }
       view.update();
@@ -611,7 +607,7 @@ export class InboxView {
       ) {
         this.update();
       }
-    });
+    }, SLOT_ATTRIBUTES);
   }
 
   private createLayer(settings: InboxSettings, parent: Element, style: Style): Layer {
@@ -1318,7 +1314,7 @@ export class InboxView {
             'font-weight': '600',
             'border-radius': '10px',
             background: primary ? 'var(--k-accent)' : 'transparent',
-            color: primary ? 'var(--k-buttonText)' : 'var(--k-link,var(--k-accent))',
+            color: primary ? 'var(--k-buttonText)' : 'var(--k-accent)',
             border: primary ? '0' : '1px solid var(--k-accent)',
           },
           { type: 'button', 'data-k-key': `${entry.messageId}:${index}` },
@@ -1461,7 +1457,7 @@ export class InboxView {
         padding: '0 12px',
         'font-size': '14px',
         'font-weight': '600',
-        color: 'var(--k-link,var(--k-accent))',
+        color: 'var(--k-accent)',
         'border-radius': '10px',
       },
       { type: 'button' },

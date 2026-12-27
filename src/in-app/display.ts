@@ -152,6 +152,7 @@ export class Display {
     this.drawn = drawMessage(
       delivery,
       {
+        colorMode: hooks.deps.colorMode,
         activate: (componentId, actions) => this.activate(componentId, actions),
         entry: (key) => this.entries.get(key),
         entered: (key, entry) => {

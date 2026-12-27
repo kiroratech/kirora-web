@@ -114,8 +114,12 @@ workspace doesn't use in-app messages yet; it then stops until the tab closes. S
 - An element marked `data-kirora-inbox-list` shows the inbox list in a page of your own,
   such as a Notifications page.
 - `inboxTheme` restyles Kirora's inbox in code, over your workspace's theme: colours,
-  font, text size, corners, panel width, shadow, and light or dark mode for a site with
-  its own dark-mode switch. `setInboxTheme()` changes it later.
+  font, text size, corners, panel width, shadow, and light or dark mode for the inbox
+  alone. `setInboxTheme()` changes it later.
+- In-app messages and the inbox are light by default, whatever the visitor's device. Set
+  `colorScheme` to `'dark'`, or to `'system'` to follow the device. `setColorScheme()`
+  changes it later, such as from your site's own dark mode switch, including for a message
+  already on screen.
 - Inbox messages can have a small icon beside the title and a picture under the words.
   `getInboxMessages()` returns `iconUrl` as well as `imageUrl`.
 - The inbox shows when each message was sent, has a menu on each message to mark it read
@@ -124,8 +128,9 @@ workspace doesn't use in-app messages yet; it then stops until the tab closes. S
   message goes at once, and comes back if Kirora can't delete it.
 - The page behind a modal or full-screen message doesn't scroll while the message is open.
 - The inbox panel closes when your `handleDeepLink` opens a message's link.
-- With the script tag, `pauseInApp()` and `resumeInApp()` take effect as soon as the SDK
-  loads, even while an `identify()` queued before them is still under way.
+- With the script tag, `pauseInApp()`, `resumeInApp()`, `setColorScheme()` and
+  `setInboxTheme()` take effect as soon as the SDK loads, even while an `identify()` queued
+  before them is still under way.
 - Without tracking consent, in-app messages are still shown, but nothing about them is
   sent except what the customer entered: answers to a message's questions, and a choice a
   button saves to the contact, as a form submission would be. A message they close stays

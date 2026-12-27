@@ -67,3 +67,10 @@ export function focusWithoutScrolling(element: HTMLElement): void {
     scrollTo(scrollX, scrollY);
   }
 }
+
+/**
+ * A key that only composes a word, as in Japanese: its Enter accepts the word, and its
+ * Escape cancels it. Safari marks the last one with 229 alone.
+ */
+export const isComposing = (event: KeyboardEvent): boolean =>
+  event.isComposing || event.keyCode === 229;

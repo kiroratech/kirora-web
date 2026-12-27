@@ -41,6 +41,7 @@ in order. Set your client key, and pin the CDN URL to the SDK version you use.
       'openInbox',
       'closeInbox',
       'setInboxTheme',
+      'setColorScheme',
       'addInboxListener',
       'removeInboxListener',
       'markInboxMessageRead',

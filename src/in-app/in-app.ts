@@ -100,7 +100,12 @@ export class InApp {
         visitorToken,
       );
       this.session.paused = this.paused;
-      this.view = new InboxView(this.session.inbox, this.deps.inboxButton, this.deps.log);
+      this.view = new InboxView(
+        this.session.inbox,
+        this.deps.inboxButton,
+        this.deps.log,
+        this.deps.colorMode,
+      );
       this.drawInbox((view) => view.setTheme(this.inboxTheme));
       // What the session restored from before a reload was told before it was reachable
       // here: the site's listeners hear it now.

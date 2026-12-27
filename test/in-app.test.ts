@@ -5723,8 +5723,9 @@ describe('in-app messages', () => {
         "inboxTheme: shadow isn't valid, so it's ignored",
         "inboxTheme: colour isn't valid, so it's ignored",
       ]);
-      // The system's mode, and nothing set, are no theme of the site's own.
-      expect(checkInboxTheme({ mode: 'system' }, log)?.mode).toBeUndefined();
+      // Kept apart from a mode left out, which follows `colorScheme`.
+      expect(checkInboxTheme({ mode: 'system' }, log)?.mode).toBe('system');
+      expect(checkInboxTheme({ shadow: 'none' }, log)?.mode).toBeUndefined();
       expect(checkInboxTheme(undefined, log)).toBeUndefined();
       expect(checkInboxTheme('dark', log)).toBeUndefined();
     });

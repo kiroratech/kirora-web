@@ -11,10 +11,11 @@ import { logger, type Log } from './utils/log.js';
 const UNAWAITED = new Set(['showMessage']);
 
 /**
- * Calls made ahead of the queue, in their own order: a page that pauses messages mustn't
- * see one while an `identify()` queued before is still under way.
+ * Calls made ahead of the queue, in their own order, as an `identify()` queued before may
+ * take a while and show messages meanwhile: none may show once the page has paused them,
+ * or in colours the page has changed.
  */
-const AT_ONCE = new Set(['pauseInApp', 'resumeInApp']);
+const AT_ONCE = new Set(['pauseInApp', 'resumeInApp', 'setColorScheme', 'setInboxTheme']);
 
 /**
  * Methods the loader snippet doesn't queue: a prompt can't wait for the click to pass,

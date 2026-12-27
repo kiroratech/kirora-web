@@ -3,6 +3,7 @@ export { KiroraApiError, KiroraError, UserTokenError } from './errors.js';
 export type {
   AuthenticationFailureReason,
   BeforeSendEvent,
+  ColorScheme,
   EventProperties,
   InAppAction,
   InAppListener,

@@ -4,6 +4,7 @@ import type { ClientApi } from '../api/client-api.js';
 import type { Identity } from '../identity/identity.js';
 import { type KeyValueStorage } from '../storage/device-storage.js';
 import type { EventProperties, InAppAction, InAppSignal } from '../types.js';
+import type { ColorMode } from './color-mode.js';
 import type { Log } from '../utils/log.js';
 import { type AllowedFeatures } from './delivery.js';
 
@@ -14,6 +15,8 @@ export type InAppDependencies = {
   identity: Identity;
   storage: KeyValueStorage;
   log: Log;
+  /** Light or dark, for messages and the inbox. */
+  colorMode: ColorMode;
   /** Records an event through the SDK's queue, for the `track` action. */
   track: (name: string, properties?: EventProperties) => void;
   /** Whether tracking consent allows reports of what the customer saw or did now. */

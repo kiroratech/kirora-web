@@ -1,6 +1,7 @@
 // Draws the components of a delivery (Message Format clauses 6 to 8). Every display mode
 // draws its content with these.
 
+import type { ColorMode } from './color-mode.js';
 import {
   shownTabIndex,
   type Action,
@@ -67,6 +68,8 @@ const STACK: Record<string, [string, string]> = {
 
 /** What drawing components needs from the display. */
 export type ComponentHandlers = {
+  /** Light or dark, and when it changes. */
+  colorMode: ColorMode;
   /** A component (or a span of a text component) with actions was activated. */
   activate(componentId: string, actions: Action[]): void;
   /** An image failed to load. The message stays open (clause 15.3). */
@@ -515,14 +518,16 @@ export function drawComponents(
           );
         }
         const picture = h('picture');
-        if (component.darkSrc) {
-          picture.append(
-            h(
-              'source',
-              {},
-              { media: '(prefers-color-scheme:dark)', srcset: component.darkSrc },
-            ),
-          );
+        const dark = component.darkSrc
+          ? (h('source', {}, { srcset: component.darkSrc }) as HTMLSourceElement)
+          : undefined;
+        if (dark) {
+          const useMode = () => {
+            dark.media = handlers.colorMode.isDark() ? 'all' : 'not all';
+          };
+          useMode();
+          stops.push(handlers.colorMode.follow(useMode));
+          picture.append(dark);
         }
         const image = h(
           'img',
@@ -548,32 +553,35 @@ export function drawComponents(
         if (component.decorative) {
           image.setAttribute('aria-hidden', 'true');
         }
-        image.addEventListener(
-          'error',
-          () => {
-            // The reserved area shows the description instead, or stays empty.
-            picture.remove();
-            if (component.alt) {
-              element.style.background = 'var(--k-accent-12)';
-              const alt = h('p', {
-                position: 'absolute',
-                ...COVER_STYLE,
-                display: 'flex',
-                'align-items': 'center',
-                'justify-content': 'center',
-                'text-align': 'center',
-                padding: '16px',
-                'font-size': scale(14),
-                'line-height': '1.43',
-                color: 'var(--k-mutedText,var(--k-text))',
-              });
-              alt.textContent = component.alt;
-              element.append(alt);
-            }
-            handlers.imageFailed();
-          },
-          { once: true },
-        );
+        const failed = () => {
+          // Dark mode's own picture failed: the light one shows instead.
+          if (dark?.parentNode && dark.media === 'all') {
+            dark.remove();
+            return;
+          }
+          image.removeEventListener('error', failed);
+          // The reserved area shows the description instead, or stays empty.
+          picture.remove();
+          if (component.alt) {
+            element.style.background = 'var(--k-accent-12)';
+            const alt = h('p', {
+              position: 'absolute',
+              ...COVER_STYLE,
+              display: 'flex',
+              'align-items': 'center',
+              'justify-content': 'center',
+              'text-align': 'center',
+              padding: '16px',
+              'font-size': scale(14),
+              'line-height': '1.43',
+              color: 'var(--k-mutedText,var(--k-text))',
+            });
+            alt.textContent = component.alt;
+            element.append(alt);
+          }
+          handlers.imageFailed();
+        };
+        image.addEventListener('error', failed);
         picture.append(image);
         element.append(picture);
         if (component.actions) {
@@ -768,10 +776,7 @@ export function drawComponents(
             'text-align': 'center',
             'border-radius': px(component.borderRadius ?? theme.borderRadius),
             background: variant === 'primary' ? 'var(--k-accent)' : 'none',
-            color:
-              variant === 'primary'
-                ? 'var(--k-buttonText)'
-                : 'var(--k-link,var(--k-accent))',
+            color: variant === 'primary' ? 'var(--k-buttonText)' : 'var(--k-accent)',
             border: variant === 'secondary' ? '1px solid var(--k-accent)' : undefined,
             // What the button sets overrides the variant's (clause 6.7).
             ...withoutUndefined({ background: color(component.backgroundColor) }),

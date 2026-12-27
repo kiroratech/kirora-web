@@ -4,6 +4,7 @@ import { asKiroraError, isTokenRefusal, KiroraError, UserTokenError } from './er
 import { EventDelivery } from './events/event-delivery.js';
 import { EventQueue, type QueuedEvent } from './events/event-queue.js';
 import { Identity, isUnnamedSubject, type SignedInUser } from './identity/identity.js';
+import { ColorMode } from './in-app/color-mode.js';
 import { LazyInApp } from './in-app/lazy.js';
 import { STREAM_WAIT_MS } from './in-app/wanted.js';
 import { NotificationTaps } from './push/notification-taps.js';
@@ -32,6 +33,7 @@ import type {
   KiroraOptions,
   InAppListener,
   InboxListener,
+  ColorScheme,
   KiroraInboxTheme,
   InboxMessage,
   NotificationClickListener,
@@ -61,6 +63,7 @@ export class Kirora {
   private readonly identity: Identity;
   private readonly api: ClientApi;
   private readonly log: Log;
+  private readonly colorMode: ColorMode;
   /** Shared across subdomains, so `www.` and `app.` see the same device and session. */
   private readonly siteStorage: KeyValueStorage;
   private readonly queue: EventQueue;
@@ -95,6 +98,7 @@ export class Kirora {
     // Plain JavaScript can pass anything, and a bad setting mustn't break the page.
     const options = typeof given === 'object' && given ? given : ({} as KiroraOptions);
     this.log = logger(options.logLevel);
+    this.colorMode = new ColorMode(options.colorScheme, this.log);
     if (
       typeof options.clientKey !== 'string' ||
       !options.clientKey.startsWith('kirora_pk_')
@@ -620,12 +624,20 @@ export class Kirora {
   }
 
   /**
-   * Replaces the `inboxTheme` option, such as when your site's own dark-mode switch is
-   * used. An open inbox is drawn again at once. Pass nothing to go back to the workspace's
-   * theme.
+   * Replaces the `inboxTheme` option. An open inbox is drawn again at once. Pass nothing
+   * to go back to the workspace's theme. For light and dark mode, see `setColorScheme()`.
    */
   setInboxTheme(theme?: KiroraInboxTheme): void {
     this.inApp?.setInboxTheme(theme);
+  }
+
+  /**
+   * Replaces the `colorScheme` option, such as when your site's own dark mode switch is
+   * used. A message on screen and an open inbox change at once, keeping what the customer
+   * entered.
+   */
+  setColorScheme(scheme: ColorScheme): void {
+    this.colorMode.set(scheme);
   }
 
   /**
@@ -874,6 +886,7 @@ export class Kirora {
         storage,
         siteStorage: this.siteStorage,
         log: this.log,
+        colorMode: this.colorMode,
         // Straight to the tracker: an event from a message's own action never starts
         // another message (clause 4.5).
         track: (name, properties) => {

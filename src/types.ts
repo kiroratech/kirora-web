@@ -67,6 +67,12 @@ export type KiroraOptions = {
    */
   inboxTheme?: KiroraInboxTheme;
   /**
+   * How in-app messages and the inbox are drawn: `light` (the default) and `dark` are
+   * always that, whatever the visitor's device; `system` follows the device. Change it
+   * later with `setColorScheme()`, such as from your site's own dark mode switch.
+   */
+  colorScheme?: ColorScheme;
+  /**
    * Called with an in-app message's link (`https`, or a scheme in `linkSchemes`) when the
    * customer activates it, before the message's later actions. Return `true` if your app
    * opened it itself, such as a single-page app moving to its own route. Otherwise the
@@ -218,11 +224,14 @@ export type PushPermission = 'granted' | 'denied' | 'unanswered' | 'unsupported'
  */
 export type PushStatus = 'enabled' | 'disabled' | 'denied' | 'unanswered' | 'unsupported';
 
+/** The `colorScheme` option: `system` follows the visitor's device. */
+export type ColorScheme = 'light' | 'dark' | 'system';
+
 /** The `inboxTheme` option: how Kirora's inbox looks, over your workspace's theme. */
 export type KiroraInboxTheme = {
   /**
    * Any of the theme's colour names, such as `background`, `text`, `accent`,
-   * `buttonText`, `link`, `mutedText` or `error`. Each is a hex colour (`#rgb`, `#rrggbb`
+   * `buttonText`, `mutedText` or `error`. Each is a hex colour (`#rgb`, `#rrggbb`
    * or `#rrggbbaa`) for both modes, or `{ light, dark }`.
    */
   colors?: Record<string, string | { light: string; dark: string }>;
@@ -235,8 +244,8 @@ export type KiroraInboxTheme = {
   /** In pixels, 320 to 640. Below 640 pixels of screen the panel fills it. */
   panelWidth?: number;
   shadow?: 'none' | 'small' | 'large';
-  /** `light` or `dark` for a site with its own dark-mode switch; `system` by default. */
-  mode?: 'light' | 'dark' | 'system';
+  /** For an inbox drawn differently from the messages; left out, it's as `colorScheme`. */
+  mode?: ColorScheme;
 };
 
 export type LogLevel = 'none' | 'error' | 'debug';

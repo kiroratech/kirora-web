@@ -18,7 +18,7 @@ import {
   ALERT,
   svg,
 } from './dom.js';
-import { FOCUSABLE } from './focus.js';
+import { FOCUSABLE, isComposing } from './focus.js';
 import { phoneNumber, type Entry } from './questions.js';
 
 /** The faces of an emoji rating, from unhappy to happy (correction 16). */
@@ -271,8 +271,7 @@ export function questionControls({
       const input = field.querySelector('input')!;
       input.setAttribute('enterkeyhint', 'send');
       input.addEventListener('keydown', (event) => {
-        // Not one that only ends composing a word, as in Japanese: 229 in Safari.
-        if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
+        if (event.key === 'Enter' && !isComposing(event)) {
           handlers.submit();
         }
       });
@@ -776,6 +775,9 @@ export function questionControls({
       }
     }
     function keys(event: KeyboardEvent): void {
+      if (isComposing(event)) {
+        return;
+      }
       const { key } = event;
       if (!popup) {
         if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(key)) {

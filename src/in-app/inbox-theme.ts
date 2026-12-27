@@ -1,5 +1,6 @@
 // The site's own look for the inbox (`inboxTheme` and `setInboxTheme()`), checked.
 
+import type { ColorScheme } from '../types.js';
 import type { Log } from '../utils/log.js';
 
 /** The `inboxTheme` option, as checked: what it sets wins over the workspace's theme. */
@@ -10,8 +11,8 @@ export type InboxTheme = {
   borderRadius?: number;
   panelWidth?: number;
   shadow?: 'none' | 'small' | 'large';
-  /** Absent: the system's mode. */
-  mode?: 'light' | 'dark';
+  /** Absent: as `colorScheme` says. */
+  mode?: ColorScheme;
 };
 
 const HEX = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
@@ -82,9 +83,6 @@ export function checkInboxTheme(raw: unknown, log: Log): InboxTheme | undefined 
     } else {
       drop(key);
     }
-  }
-  if (theme.mode === ('system' as never)) {
-    delete theme.mode;
   }
   return theme;
 }
