@@ -327,6 +327,49 @@ it('understands Retry-After as an HTTP date', async () => {
   expect(retryAfterMs(new Date(0).toUTCString())).toBeUndefined();
 });
 
+it('sends the rest at once when another tab sent some of a batch during a token wait', async () => {
+  stubLocalStorage();
+  const sent: string[][] = [];
+  let expired = true;
+  vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+    if (expired) {
+      return Promise.resolve(new Response(null, { status: 401 }));
+    }
+    if (init.signal?.aborted) {
+      return Promise.reject(new DOMException('', 'AbortError'));
+    }
+    const batch = JSON.parse(String(init.body)) as SentBatch;
+    sent.push(names(batch));
+    return Promise.resolve(accepted(batch));
+  });
+  let renew: ((token: string) => void) | undefined;
+  const kirora = new Kirora({
+    clientKey: 'kirora_pk_test',
+    trackSessions: false,
+    logLevel: 'none',
+    fetchUserToken: () => new Promise((resolve) => (renew = resolve)),
+  });
+  await kirora.identify(tokenFor('ada'));
+  kirora.track('Sent By Another Tab');
+  kirora.track('Still Waiting');
+  const flushed = kirora.flush();
+  await vi.waitFor(() => expect(renew).toBeDefined());
+
+  const key = 'kirora:events:kirora_pk_test@api.kirora.io';
+  const stored = JSON.parse(localStorage.getItem(key)!) as {
+    event: { name: string };
+  }[];
+  localStorage.setItem(
+    key,
+    JSON.stringify(stored.filter(({ event }) => event.name === 'Still Waiting')),
+  );
+  expired = false;
+  renew!(tokenFor('ada', '-2'));
+  await flushed;
+  expect(sent).toEqual([['Still Waiting']]);
+  kirora.destroy();
+});
+
 it('keeps events Kirora answered for none of', async () => {
   let answer: 'nothing' | 'all' = 'nothing';
   const { kirora, batches } = kiroraAnswering((batch) =>

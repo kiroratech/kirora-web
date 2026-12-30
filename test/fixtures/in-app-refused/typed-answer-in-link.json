@@ -1,0 +1,178 @@
+{
+  "problems": [
+    {
+      "path": "steps[0].root.children[3].actions[1].answerParameters[0].questionId",
+      "message": "Choose a question with options and one answer: what a contact types is never passed on."
+    }
+  ],
+  "delivery": {
+    "format": "1.0",
+    "messageId": "019b2a4e-7c1d-7a3e-9f10-2b6c8d4e5f61",
+    "dispatchId": "019b2a4e-6a00-7000-8000-000000000001",
+    "revision": 1,
+    "priority": 1734400000000,
+    "expiresAt": "2026-12-31T00:00:00Z",
+    "language": "en",
+    "direction": "ltr",
+    "display": {
+      "mode": "modal"
+    },
+    "theme": {
+      "colors": {
+        "background": {
+          "light": "#FFFFFF",
+          "dark": "#1C1C1E"
+        },
+        "text": {
+          "light": "#111111",
+          "dark": "#F2F2F2"
+        },
+        "accent": {
+          "light": "#2950D9",
+          "dark": "#7C9BFF"
+        },
+        "buttonText": {
+          "light": "#FFFFFF",
+          "dark": "#0B0B0B"
+        }
+      },
+      "baseFontSize": 16
+    },
+    "steps": [
+      {
+        "id": "plans",
+        "root": {
+          "type": "column",
+          "gap": 12,
+          "children": [
+            {
+              "type": "text",
+              "variant": "title",
+              "text": "Choose your plan"
+            },
+            {
+              "type": "textField",
+              "questionId": "email",
+              "label": "Email",
+              "inputType": "email"
+            },
+            {
+              "type": "tabs",
+              "id": "billing_period",
+              "tabs": [
+                {
+                  "label": "Monthly",
+                  "children": [
+                    {
+                      "type": "choicePicker",
+                      "questionId": "plan",
+                      "label": "Plan",
+                      "options": [
+                        {
+                          "value": "plus_monthly",
+                          "label": "Plus",
+                          "detail": "$10 / month"
+                        },
+                        {
+                          "value": "pro_monthly",
+                          "label": "Pro",
+                          "detail": "$20 / month"
+                        }
+                      ],
+                      "required": true
+                    }
+                  ]
+                },
+                {
+                  "label": "Yearly",
+                  "children": [
+                    {
+                      "type": "choicePicker",
+                      "questionId": "plan",
+                      "label": "Plan",
+                      "options": [
+                        {
+                          "value": "plus_yearly",
+                          "label": "Plus",
+                          "detail": "$96 / year"
+                        },
+                        {
+                          "value": "pro_yearly",
+                          "label": "Pro",
+                          "detail": "$192 / year"
+                        }
+                      ],
+                      "required": true
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "checkout",
+              "text": "Continue",
+              "actions": [
+                {
+                  "type": "submit"
+                },
+                {
+                  "type": "openUrl",
+                  "url": "https://acme.test/checkout?source=in_app#plans",
+                  "answerParameters": [
+                    {
+                      "name": "plan",
+                      "questionId": "email"
+                    }
+                  ]
+                },
+                {
+                  "type": "dismiss"
+                }
+              ]
+            },
+            {
+              "type": "button",
+              "id": "native_checkout",
+              "text": "Pay in the app",
+              "variant": "secondary",
+              "actions": [
+                {
+                  "type": "submit"
+                },
+                {
+                  "type": "performAction",
+                  "action": "open_checkout",
+                  "valueQuestionId": "plan"
+                },
+                {
+                  "type": "goToStep",
+                  "stepId": "thanks"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "thanks",
+        "autoDismiss": {
+          "value": 4,
+          "unit": "seconds"
+        },
+        "root": {
+          "type": "column",
+          "children": [
+            {
+              "type": "text",
+              "text": "Thank you"
+            }
+          ]
+        }
+      }
+    ],
+    "animation": {
+      "enter": "fade"
+    }
+  }
+}

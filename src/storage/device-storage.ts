@@ -9,6 +9,8 @@ export type DeviceStorage = KeyValueStorage & {
   readonly persistent: boolean;
   /** False if `localStorage` can't be read, so a missing value may just be unreadable. */
   readonly readable: boolean;
+  /** The keys stored that start with `prefix`. */
+  keys(prefix: string): string[];
 };
 
 /**
@@ -78,6 +80,20 @@ export function deviceStorage(onFallback: (error: unknown) => void): DeviceStora
       if (!persistent) {
         memory.set(key, null);
       }
+    },
+    keys: (prefix) => {
+      const found = new Set<string>();
+      try {
+        for (let index = 0; storage && index < storage.length; index++) {
+          found.add(storage.key(index) ?? '');
+        }
+      } catch {
+        // Reading any key says so.
+      }
+      memory.forEach((value, key) =>
+        value === null ? found.delete(key) : found.add(key),
+      );
+      return [...found].filter((key) => key.startsWith(prefix));
     },
   };
 }

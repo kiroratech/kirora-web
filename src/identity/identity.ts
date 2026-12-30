@@ -47,6 +47,11 @@ export type SignedInUser = {
    * can't speak for this one.
    */
   accepted?: true;
+  /**
+   * A website visitor not signed in (`inApp: { visitors: true }`): `token` is the
+   * visitor token Kirora gave, sent as `Authorization: Visitor`, and never refreshed.
+   */
+  readonly visitor?: true;
 };
 
 /**
@@ -71,6 +76,8 @@ export class Identity {
   private signedIn: SignedInUser | null = null;
   /** Counts signIn() and end() calls, so only the latest sets the user. */
   private calls = 0;
+  /** The signIn() call waiting for `fetchUserToken`, or 0. */
+  private fetchingCall = 0;
   /** The latest sign-in, with what follows it. */
   private signingIn: Promise<void> | undefined;
   /** Shared so concurrent refusals only trigger one refresh. */
@@ -112,6 +119,14 @@ export class Identity {
     return user && !user.leaving ? user : null;
   }
 
+  /**
+   * The latest sign-in waits for its token, which may be anyone's: what's tracked
+   * meanwhile belongs to whoever signs in.
+   */
+  get isFetchingUser(): boolean {
+    return this.fetchingCall === this.calls && this.fetchingCall > 0;
+  }
+
   /** Changes with every signIn() and end(), so a caller can tell if either happened since. */
   get generation(): number {
     return this.calls;
@@ -137,7 +152,23 @@ export class Identity {
     token: string | undefined,
     onSignedIn: () => Promise<void>,
   ): Promise<void> {
-    const userToken = token ?? (await this.fetchToken());
+    let userToken = token;
+    if (userToken === undefined) {
+      this.fetchingCall = call;
+      try {
+        userToken = await this.fetchToken();
+      } catch (error) {
+        // Replaced meanwhile: whether its token came no longer matters.
+        if (call !== this.calls) {
+          return;
+        }
+        throw error;
+      } finally {
+        if (this.fetchingCall === call) {
+          this.fetchingCall = 0;
+        }
+      }
+    }
     // A later signIn() or signOut() decided who's signed in meanwhile.
     if (call !== this.calls) {
       return;

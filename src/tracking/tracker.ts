@@ -1,3 +1,4 @@
+import { whileTracking } from './after-tracking.js';
 import type { EventDelivery } from '../events/event-delivery.js';
 import type { EventOwner, EventQueue, QueuedEvent } from '../events/event-queue.js';
 import type { Identity } from '../identity/identity.js';
@@ -18,7 +19,7 @@ import * as sessions from './session.js';
 
 /** Only what the tracker uses of each part, so it depends on no more. */
 type TrackerDependencies = {
-  identity: Pick<Identity, 'owner'>;
+  identity: Pick<Identity, 'owner' | 'isFetchingUser'>;
   queue: Pick<EventQueue, 'add' | 'clearAll'>;
   delivery: Pick<EventDelivery, 'onEventQueued'>;
   consent: Pick<TrackingConsent, 'allowed'>;
@@ -28,6 +29,8 @@ type TrackerDependencies = {
   sessionKey: string;
   /** `device.id`, made on first use. */
   deviceId: () => string;
+  /** The latest identify() or logout() call is a logout() still under way. */
+  isLoggingOut: () => boolean;
   trackSessions: boolean;
   beforeSend: KiroraOptions['beforeSend'];
   log: Log;
@@ -41,6 +44,8 @@ type TrackerDependencies = {
 export class Tracker {
   /** True while `beforeSend` runs, so tracking from inside it is refused. */
   private inBeforeSend = false;
+  /** `beforeSend` refused tracking: nothing of the track() call under way is stored. */
+  private refusedInBeforeSend = false;
   /**
    * True from a sign-out in this tab until the next sign-in: activity meanwhile is no one's,
    * and never continues another user's live session, as it would on a page load.
@@ -110,9 +115,15 @@ export class Tracker {
     return { storage: this.parts.siteStorage, key: this.parts.sessionKey };
   }
 
-  /** Who owns what's tracked now: no one while logout() signs the user out. */
+  /**
+   * Who owns what's tracked now: no one while logout() signs the user out, or while an
+   * identify() waits for the token of whoever it signs in.
+   */
   private owner(): EventOwner {
-    return this.parts.identity.owner?.subject ?? null;
+    const { identity, isLoggingOut } = this.parts;
+    return isLoggingOut() || identity.isFetchingUser
+      ? null
+      : (identity.owner?.subject ?? null);
   }
 
   /** The page is only looked at once consent allows it. */
@@ -171,17 +182,25 @@ export class Tracker {
     return session;
   }
 
+  /** Tracking was refused: at once for an event `beforeSend` is being given now. */
+  refuseBeingFiltered(): void {
+    this.refusedInBeforeSend ||= this.inBeforeSend;
+  }
+
   private safely(step: () => void): void {
     // An app's beforeSend that tracks would otherwise call itself without end.
     if (this.inBeforeSend) {
       this.parts.log('error', 'Not tracked: called from beforeSend');
       return;
     }
-    try {
-      step();
-    } catch (error) {
-      this.parts.log('error', 'Kirora failed', error);
-    }
+    this.refusedInBeforeSend = false;
+    whileTracking(() => {
+      try {
+        step();
+      } catch (error) {
+        this.parts.log('error', 'Kirora failed', error);
+      }
+    });
   }
 
   /** Whether activity here may continue another user's live session (see `Borrowing`). */
@@ -205,6 +224,9 @@ export class Tracker {
     page: PageContext,
     session: sessions.TouchedSession | undefined,
   ): void {
+    if (this.refusedInBeforeSend) {
+      return;
+    }
     const occurredAt = eventTime().toISOString();
 
     const context: Record<string, unknown> = { ...page };
@@ -214,7 +236,7 @@ export class Tracker {
     context.device = { id: this.parts.deviceId() };
 
     const event = this.redacted({ name, properties, context });
-    if (!event) {
+    if (!event || this.refusedInBeforeSend) {
       return;
     }
 

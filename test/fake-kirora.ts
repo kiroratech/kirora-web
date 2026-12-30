@@ -77,7 +77,20 @@ export function memoryStorage(full = () => false) {
       values.set(key, value);
     },
     removeItem: (key: string) => void values.delete(key),
+    key: (index: number) => [...values.keys()][index] ?? null,
+    get length() {
+      return values.size;
+    },
   };
+}
+
+/** The logouts saved as under way, in any workspace. */
+export function savedLogouts(): { subject?: string }[] {
+  return Array.from({ length: localStorage.length }, (_, index) =>
+    localStorage.key(index)!,
+  )
+    .filter((key) => key.startsWith('kirora:unfinished-logout:'))
+    .map((key) => JSON.parse(localStorage.getItem(key)!) as { subject?: string });
 }
 
 /** Stubs `localStorage`, shared by every client in a test as one browser's is. */
@@ -196,10 +209,15 @@ export function fakeLocks() {
   return {
     /** As `navigator.locks.request(name, operation)` or `(name, options, operation)`. */
     request<Result>(name: string, ...rest: unknown[]): Promise<Result> {
-      const operation = rest.at(-1) as () => Promise<Result>;
+      const callback = rest.at(-1) as (lock: unknown) => Promise<Result>;
       const options = (rest.length > 1 ? rest[0] : {}) as {
         mode?: 'shared' | 'exclusive';
+        ifAvailable?: boolean;
       };
+      const operation = () => callback({ name });
+      if (options.ifAvailable && held.has(name)) {
+        return Promise.resolve(callback(null));
+      }
 
       if (options.mode === 'shared') {
         return hold(name, operation);

@@ -147,6 +147,26 @@ it('cancels the subscription and retries the detachment in the background', asyn
   kirora.destroy();
 });
 
+it("retries the detachment after a refusal that isn't Kirora's, such as a Wi-Fi sign-in page's", async () => {
+  stubWebPush();
+  stubIndexedDB();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  let signInPage = true;
+  const calls = kiroraWith((call) =>
+    call.method === 'DELETE' && signInPage
+      ? Promise.resolve(new Response('<p>Sign in</p>', { status: 403 }))
+      : undefined,
+  );
+  const kirora = pushClient();
+  await kirora.identify(tokenFor('ada'));
+  await kirora.logout();
+
+  signInPage = false;
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(deletes(calls)).toHaveLength(2);
+  kirora.destroy();
+});
+
 it("keeps retrying A's detachment past B's failed registration", async () => {
   stubWebPush();
   stubIndexedDB();

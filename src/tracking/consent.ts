@@ -42,6 +42,14 @@ export class TrackingConsent {
     return this.required ? answer === 'granted' : answer !== 'refused';
   }
 
+  /**
+   * The visitor said yes themselves, whatever `requireTrackingConsent`: what a website
+   * visitor's token needs (`inApp: { visitors: true }`).
+   */
+  get granted(): boolean {
+    return this.current() === 'granted';
+  }
+
   /** The visitor said no, as opposed to not having answered yet. */
   get refused(): boolean {
     return this.current() === 'refused';
