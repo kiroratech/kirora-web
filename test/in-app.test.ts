@@ -589,6 +589,24 @@ describe('checking a delivery', () => {
     );
   });
 
+  it('keeps the actions of a card, and its id exactly as sent', () => {
+    for (const type of ['row', 'column']) {
+      const card = {
+        type,
+        id: 'card_0123456789',
+        label: 'Running shoes, $80',
+        actions: [{ type: 'openUrl', url: 'https://example.com/shoes' }],
+        children: [{ type: 'text', text: 'Running shoes' }],
+      };
+      const checked = checkDelivery(signInModal({ steps: [{ id: 'a', root: card }] }));
+      expect(checked.kind === 'ok' && checked.delivery.steps[0]!.root).toMatchObject({
+        id: card.id,
+        label: card.label,
+        actions: card.actions,
+      });
+    }
+  });
+
   it('is invalid when an action goes to a step the delivery lacks', () => {
     expect(checkDelivery(twoSteps()).kind).toBe('ok');
     const broken = twoSteps();
@@ -2170,6 +2188,46 @@ describe('in-app messages', () => {
     kirora.destroy();
   });
 
+  it('ignores taps for 300 ms after a message opens, but not what custom HTML does by itself', async () => {
+    const site = inAppSite();
+    const kirora = await signedIn(site, { allowCustomHtml: true });
+    site.stream('delivery', survey());
+    await vi.waitFor(() => expect(screen.drawn).toHaveLength(1));
+    const { handlers, steps } = screen.drawn[0]!;
+    const next: Action[] = [{ type: 'goToStep', stepId: 'rate' }];
+    const tracked = { type: 'track', name: 'Page Loaded' };
+
+    handlers.shown();
+    expect(handlers.isOpening()).toBe(true);
+    handlers.entered('email', 'a@shop.example');
+    // Said to be ignored, so that a copy button shows no tick.
+    expect(handlers.activate('next', next)).toBe(false);
+    handlers.submit();
+    // More than the 10 events a display may track: ignored taps use none of them up.
+    for (let tap = 0; tap < 12; tap++) {
+      handlers.htmlAction('html', tracked, true);
+    }
+    await aMoment();
+    expect(steps).toEqual([]);
+    expect(site.reports()).toEqual([]);
+    // What was entered stays, and an event custom HTML sends as it loads isn't lost.
+    expect(handlers.entry('email')).toBe('a@shop.example');
+    handlers.htmlAction('html', tracked, false);
+    await kirora.flush();
+    expect(
+      site.sent
+        .filter(({ path }) => path === '/events/batch')
+        .flatMap(({ body }) => body.events as { name: string }[])
+        .filter(({ name }) => name === 'Page Loaded'),
+    ).toHaveLength(1);
+
+    await stepSettled();
+    expect(handlers.isOpening()).toBe(false);
+    expect(handlers.activate('next', next)).toBe(true);
+    expect(steps).toEqual(['rate']);
+    kirora.destroy();
+  });
+
   it('sends the answers when a one-tap choice is made, and copies text', async () => {
     const site = inAppSite();
     const writeText = vi.fn(() => Promise.resolve());
@@ -2838,6 +2896,70 @@ describe('in-app messages', () => {
         email: 'a@shop.example',
         copy: false,
         rating: 3,
+      }),
+    );
+    kirora.destroy();
+  });
+
+  it('goes on from a step kept for its own page in a new revision, if it still has the steps', async () => {
+    const site = inAppSite();
+    const kirora = await signedIn(site);
+    const [ask, rate] = survey().steps as [{ root: { children: object[] } }, object];
+    const onCheckout = {
+      ...rate,
+      pageRules: { include: [{ platform: 'web', value: '/checkout' }] },
+    };
+    // Left waiting for its second step's page, with an email entered; then revised.
+    const reviseWhileWaiting = async (messageId: string, steps: object[]) => {
+      const drawn = screen.drawn.length;
+      location.pathname = '/';
+      const delivery = { ...survey(), messageId, steps: [ask, onCheckout] };
+      site.stream('delivery', delivery);
+      await vi.waitFor(() => expect(screen.drawn).toHaveLength(drawn + 1));
+      const { handlers } = screen.drawn[drawn]!;
+      handlers.entered('email', 'a@shop.example');
+      handlers.activate('next', [{ type: 'goToStep', stepId: 'rate' }]);
+      site.stream('delivery', { ...delivery, revision: 2, steps });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      location.pathname = '/checkout';
+      kirora.resumeInApp();
+      await vi.waitFor(() => expect(screen.drawn).toHaveLength(drawn + 2));
+      await stepSettled();
+      return screen.drawn[drawn + 1]!.handlers;
+    };
+
+    // The email question is gone: the step goes on without its answer, confirmed again.
+    const asksLess = {
+      ...ask,
+      root: { ...ask.root, children: ask.root.children.slice(1) },
+    };
+    let handlers = await reviseWhileWaiting('msg_less', [asksLess, onCheckout]);
+    expect(site.confirms()).toHaveLength(2);
+    expect(handlers.entry('email')).toBeUndefined();
+    handlers.entered('rating', [3]);
+    handlers.activate('send', [{ type: 'submit' }]);
+    const completed = (id: string) =>
+      site
+        .reports()
+        .find(({ type, messageId }) => type === 'completed' && messageId === id);
+    await vi.waitFor(() =>
+      expect(completed('msg_less')?.answers).toEqual({ copy: false, rating: 3 }),
+    );
+
+    // The step it waited for is gone: it starts again, without the old answers.
+    const only = {
+      ...ask,
+      root: { ...ask.root, children: ask.root.children.slice(0, 2) },
+    };
+    handlers = await reviseWhileWaiting('msg_gone', [only]);
+    expect(site.confirms()).toHaveLength(4);
+    expect(handlers.entry('email')).toBeUndefined();
+    handlers.entered('email', 'b@shop.example');
+    handlers.activate('send', [{ type: 'submit' }]);
+    await vi.waitFor(() =>
+      expect(completed('msg_gone')?.answers).toEqual({
+        email: 'b@shop.example',
+        copy: false,
       }),
     );
     kirora.destroy();
@@ -4016,6 +4138,116 @@ describe('in-app messages', () => {
     // Ready since it was displayed: it doesn't wait out its delay again.
     await vi.waitFor(() => expect(screen.drawn).toHaveLength(2), { timeout: 500 });
     expect(site.reports().map(({ type }) => type)).not.toContain('dismissed');
+    kirora.destroy();
+  });
+
+  it('goes on with a banner left part way through as the same display, unless it was revised', async () => {
+    vi.stubGlobal('innerWidth', 1280);
+    const site = inAppSite();
+    const kirora = await signedIn(site);
+    const banner = {
+      ...survey(),
+      display: { mode: 'banner', position: 'bottom' },
+      pageRules: { include: [{ platform: 'web', value: '/' }] },
+    };
+    const leaveAndReturn = async () => {
+      const drawn = screen.drawn.length;
+      location.pathname = '/checkout';
+      kirora.resumeInApp();
+      expect(screen.drawn[drawn - 1]!.removed).toBe(true);
+      location.pathname = '/';
+      kirora.resumeInApp();
+      await vi.waitFor(() => expect(screen.drawn).toHaveLength(drawn + 1));
+      return screen.drawn[drawn]!.handlers;
+    };
+    site.stream('delivery', banner);
+    await vi.waitFor(() => expect(screen.drawn).toHaveLength(1));
+
+    // Nothing entered on its first step: it starts again, confirmed again.
+    let handlers = await leaveAndReturn();
+    expect(site.confirms()).toHaveLength(2);
+
+    handlers.entered('email', 'a@shop.example');
+    handlers.activate('next', [{ type: 'goToStep', stepId: 'rate' }]);
+    await stepSettled();
+    handlers = await leaveAndReturn();
+    expect(site.confirms()).toHaveLength(2);
+    expect(handlers.entry('email')).toBe('a@shop.example');
+    handlers.entered('rating', [3]);
+    handlers.activate('send', [{ type: 'submit' }]);
+    await vi.waitFor(() =>
+      expect(site.reports().map(({ type }) => type)).toContain('completed'),
+    );
+    const reports = site.reports();
+    expect(reports.find(({ type }) => type === 'completed')).toMatchObject({
+      answers: { email: 'a@shop.example', copy: false, rating: 3 },
+    });
+    expect(new Set(reports.map(({ displayId }) => displayId)).size).toBe(1);
+    expect(
+      reports
+        .filter(({ type }) => type === 'displayed' || type === 'stepViewed')
+        .map(({ type, stepId }) => [type, stepId]),
+    ).toEqual([
+      ['displayed', undefined],
+      ['stepViewed', 'ask'],
+      ['stepViewed', 'rate'],
+    ]);
+
+    // Left part way through, then revised: the new one starts from its first step.
+    site.stream('delivery', { ...banner, messageId: 'msg_other' });
+    await vi.waitFor(() => expect(screen.drawn).toHaveLength(4));
+    screen.drawn[3]!.handlers.entered('email', 'b@shop.example');
+    location.pathname = '/checkout';
+    kirora.resumeInApp();
+    site.stream('delivery', { ...banner, messageId: 'msg_other', revision: 2 });
+    location.pathname = '/';
+    kirora.resumeInApp();
+    await vi.waitFor(() => expect(screen.drawn).toHaveLength(5));
+    expect(site.confirms()).toHaveLength(4);
+    expect(screen.drawn[4]!.handlers.entry('email')).toBeUndefined();
+
+    // Revised while still on screen, then left: the same.
+    screen.drawn[4]!.handlers.entered('email', 'c@shop.example');
+    site.stream('delivery', { ...banner, messageId: 'msg_other', revision: 3 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    handlers = await leaveAndReturn();
+    expect(site.confirms()).toHaveLength(5);
+    expect(handlers.entry('email')).toBeUndefined();
+    kirora.destroy();
+  });
+
+  it('gives a thank-you left and returned to only the time it had left', async () => {
+    vi.stubGlobal('innerWidth', 1280);
+    const site = inAppSite();
+    const kirora = await signedIn(site);
+    const thanks = {
+      id: 'thanks',
+      autoDismiss: { value: 3, unit: 'seconds' },
+      root: { type: 'column', children: [{ type: 'text', text: 'Thanks' }] },
+    };
+    site.stream('delivery', {
+      ...survey(),
+      display: { mode: 'banner', position: 'bottom' },
+      pageRules: { include: [{ platform: 'web', value: '/' }] },
+      steps: [...survey().steps, thanks],
+    });
+    await vi.waitFor(() => expect(screen.drawn).toHaveLength(1));
+    screen.drawn[0]!.handlers.inView(true);
+    screen.drawn[0]!.handlers.entered('email', 'a@shop.example');
+    screen.drawn[0]!.handlers.activate('skip', [{ type: 'goToStep', stepId: 'thanks' }]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    location.pathname = '/checkout';
+    kirora.resumeInApp();
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    location.pathname = '/';
+    kirora.resumeInApp();
+    await vi.waitFor(() => expect(screen.drawn).toHaveLength(2));
+    screen.drawn[1]!.handlers.inView(true);
+    const waits = timers.mock.calls.map(([, ms]) => ms ?? 0);
+    expect(waits.filter((ms) => ms > 2000 && ms < 2950)).toHaveLength(1);
+    expect(waits).not.toContain(3000);
+    timers.mockRestore();
     kirora.destroy();
   });
 

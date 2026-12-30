@@ -138,6 +138,52 @@ export const font = (family: string | undefined): string =>
       ? `"${family.replace(/["\\\r\n]/g, '')}",${SYSTEM_FONT}`
       : SYSTEM_FONT;
 
+/**
+ * The colour of a gradient drawn `width` by `height`, at `x`, `y` from its top left, as
+ * `#RRGGBB`. Where the gradient is see-through, `under` shows. Stops and `under` are hex.
+ */
+export function gradientColorAt(
+  { angle, stops }: Gradient,
+  under: string,
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+): string {
+  const across = Math.sin((angle * Math.PI) / 180);
+  const down = -Math.cos((angle * Math.PI) / 180);
+  // As CSS draws it: long enough for the corners to get the first and last colours.
+  const length = Math.abs(width * across) + Math.abs(height * down);
+  const along = (x - width / 2) * across + (y - height / 2) * down;
+  const position = length ? 50 + (along / length) * 100 : 0;
+  // Red, green and blue multiplied by the opacity, then the opacity, as CSS mixes them.
+  const channels = (hex: string) => {
+    const opacity = hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1;
+    return [1, 3, 5]
+      .map((at) => parseInt(hex.slice(at, at + 2), 16) * opacity)
+      .concat(opacity);
+  };
+  let previous = stops[0]!;
+  let mixed = channels(previous.color);
+  for (const stop of stops) {
+    // A stop placed before the one ahead of it counts as at the same place.
+    const at = Math.max(stop.at, previous.at);
+    if (position <= previous.at) {
+      break;
+    }
+    const share = position < at ? (position - previous.at) / (at - previous.at) : 1;
+    const from = channels(previous.color);
+    mixed = channels(stop.color).map((to, index) => {
+      return from[index]! + (to - from[index]!) * share;
+    });
+    previous = { color: stop.color, at };
+  }
+  const [r, g, b] = channels(under.slice(0, 7)).map((channel, index) =>
+    Math.round(mixed[index]! + channel * (1 - mixed[3]!)),
+  );
+  return `#${[r, g, b].map((channel) => channel!.toString(16).padStart(2, '0')).join('')}`;
+}
+
 /** The WCAG contrast ratio of two `#RRGGBB` colours. */
 export function contrast(one: string, other: string): number {
   const luminance = (hex: string) => {

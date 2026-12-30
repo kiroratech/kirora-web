@@ -70,8 +70,11 @@ const STACK: Record<string, [string, string]> = {
 export type ComponentHandlers = {
   /** Light or dark, and when it changes. */
   colorMode: ColorMode;
-  /** A component (or a span of a text component) with actions was activated. */
-  activate(componentId: string, actions: Action[]): void;
+  /**
+   * A component (or a span of a text component) with actions was activated. `false` when
+   * that is ignored, as the message or its step has only just come in.
+   */
+  activate(componentId: string, actions: Action[]): boolean;
   /** An image failed to load. The message stays open (clause 15.3). */
   imageFailed(): void;
   /** What the customer entered before in a question, to draw it again (clause 10.1). */
@@ -193,17 +196,23 @@ export function drawComponents(
     loaded: Promise.all(loading).then((all) => all.every(Boolean)),
   };
 
-  /** Makes `element` run `actions` when clicked, or activated with Enter or Space. */
+  /**
+   * Makes `element` run `actions` when clicked, or activated with Enter or Space.
+   * `onActivated` runs after that, unless the activation was ignored.
+   */
   function makeActivatable(
     element: HTMLElement,
     componentId: string,
     actions: Action[],
+    onActivated?: () => void,
   ): void {
     element.style.cursor = 'pointer';
     element.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      handlers.activate(componentId, actions);
+      if (handlers.activate(componentId, actions)) {
+        onActivated?.();
+      }
     });
     if (element.tagName !== 'BUTTON' && element.tagName !== 'A') {
       element.setAttribute('tabindex', '0');
@@ -808,10 +817,14 @@ export function drawComponents(
             textOverflow: 'ellipsis',
           });
         }
-        makeActivatable(element, component.id!, component.actions);
-        if (component.actions.some(({ type }) => type === 'copyText')) {
-          showCopied(element);
-        }
+        makeActivatable(
+          element,
+          component.id!,
+          component.actions,
+          component.actions.some(({ type }) => type === 'copyText')
+            ? prepareCopiedTick(element)
+            : undefined,
+        );
         return element;
       }
       case 'html': {
@@ -833,20 +846,20 @@ export function drawComponents(
   }
 
   /**
-   * A tick beside the button's words for 2 seconds once it copies, the same in any
-   * language; its words stay its name.
+   * Returns what shows a tick beside the button's words for 2 seconds, for when it copies:
+   * the same in any language, and its words stay its name.
    */
-  function showCopied(button: HTMLElement): void {
+  function prepareCopiedTick(button: HTMLElement): () => void {
     const tick = svg(TICK, 18, 2.5);
     tick.style.verticalAlign = '-3px';
     tick.style.marginInlineStart = '6px';
     let timer: ReturnType<typeof setTimeout> | undefined;
-    button.addEventListener('click', () => {
+    stops.push(() => clearTimeout(timer));
+    return () => {
       clearTimeout(timer);
       button.append(tick);
       timer = setTimeout(() => tick.remove(), 2_000);
-    });
-    stops.push(() => clearTimeout(timer));
+    };
   }
 
   function drawSpan(span: Span, componentId: string | undefined): HTMLElement {

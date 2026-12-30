@@ -42,10 +42,13 @@ argument is a signed token, never a user ID.
 
 It rejects when there's no token and no `fetchUserToken`, when `fetchUserToken` fails,
 and when Kirora refuses the token while registering this browser for push. **If it
-rejects, nobody is signed in:** events stay queued, but nothing retries the sign-in. Call
+rejects, nobody new is signed in:** events stay queued, but nothing retries the sign-in. Call
 `identify()` again, e.g. on the next page load or when your session changes.
 
-Events tracked before sign-in go as the user who signs in next.
+Events tracked before sign-in go as the user who signs in next. So do events tracked while
+`identify()` waits for `fetchUserToken`, even if another user is still signed in, as the
+token may be for someone new. Events tracked before you called it stay with the earlier
+user. `identify(token)` switches at once.
 
 ## logout()
 
@@ -56,7 +59,8 @@ authenticate them. Don't call it on every page where nobody is signed in.
 time it tries, side by side, to send the user's queued events and to detach this browser
 from their pushes. Then it forgets the user, anything of theirs still unsent, and the
 events waiting from before they signed in, so the next user never gets them. Events
-tracked while it runs go as whoever signs in next.
+tracked while it runs go as whoever signs in next. If the page closes before it's done,
+the next page with the SDK finishes it.
 
 **With nobody signed in** (a reload where your app restored its session but `identify()`
 hasn't run yet), `logout()` still detaches this browser from push, using a secret the

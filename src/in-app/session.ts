@@ -59,6 +59,10 @@ function matchesThisPage(rules: Delivery['pageRules']): boolean {
   return matchesPage(rules, location.pathname, location.search, location.hostname);
 }
 
+/** A message that shares the page with the site, rather than covering it. */
+const isBannerOrInline = ({ display }: Delivery): boolean =>
+  display.mode === 'banner' || display.mode === 'inline';
+
 /** Kirora says the workspace has in-app messages off. */
 const isTurnedOff = (error: unknown): boolean =>
   isApiError(error) && error.code === 'IN_APP_DISABLED';
@@ -177,6 +181,11 @@ export class Session {
    * came, back next visit.
    */
   private readonly resumes = new Map<string, Resume>();
+  /**
+   * Banners and inline messages that left the screen part way through, as on a page their
+   * rules leave out: back on screen, each goes on as the same display (correction 22).
+   */
+  private readonly partWay = new Map<string, Display>();
   /** Calls waiting for the stream, which Kirora needs to hold a message for this tab. */
   private streamWaiters: (() => void)[] = [];
   /** When waiting messages are ready (clause 4.5). */
@@ -326,6 +335,7 @@ export class Session {
     // Nothing more is confirmed or described for the user who left.
     this.streamId = undefined;
     this.held.clear();
+    this.partWay.clear();
     this.wakeWaiters();
   }
 
@@ -392,10 +402,27 @@ export class Session {
     this.streamWaiters.splice(0).forEach((resume) => resume());
   }
 
-  /** The step `delivery` shows next: where it was left, or its first. */
-  private nextStepId({ messageId, steps }: Delivery): string {
+  /**
+   * Where `delivery` was left. Forgotten if this revision no longer has every step they
+   * went through: it starts again at its first (correction 17).
+   */
+  private resumeOf({ messageId, steps }: Delivery): Resume | undefined {
     const resume = this.resumes.get(messageId);
-    return resume?.path?.[resume.path.length - 1] ?? steps[0]!.id;
+    if (resume?.path?.some((stepId) => !steps.some(({ id }) => id === stepId))) {
+      this.resumes.delete(messageId);
+      return undefined;
+    }
+    return resume;
+  }
+
+  /** The step `delivery` shows next: where it was left, or its first. */
+  private nextStepId(delivery: Delivery): string {
+    const partWay = this.partWay.get(delivery.messageId);
+    if (partWay) {
+      return partWay.stepId;
+    }
+    const path = this.resumeOf(delivery)?.path;
+    return path?.[path.length - 1] ?? delivery.steps[0]!.id;
   }
 
   /**
@@ -530,6 +557,8 @@ export class Session {
       delete closed[delivery.messageId];
       this.deps.storage.setItem(this.closedKey, JSON.stringify(closed));
     }
+    // A new revision starts from its first step.
+    this.partWay.delete(delivery.messageId);
     this.held.set(delivery.messageId, {
       delivery,
       raw,
@@ -661,6 +690,7 @@ export class Session {
   private drop(messageId: string): boolean {
     this.onDemand.delete(messageId);
     this.resumes.delete(messageId);
+    this.partWay.delete(messageId);
     this.redrawn.delete(messageId);
     this.timing.forget(messageId);
     return this.held.delete(messageId);
@@ -1046,10 +1076,11 @@ export class Session {
         Boolean(display.placementId ?? display.elementId),
       ),
     );
-    // On a page its rules don't cover, a message on screen goes back to waiting, to start
-    // again from its first step on a page they do; unless it's a modal or fullscreen one
-    // the customer has entered something in (clause 14.6). One whose placement or element
-    // went, or was swapped for another, goes back too.
+    // On a page its rules don't cover, a message on screen goes back to waiting for one
+    // they do: a banner or inline message part way through then goes on from there, and
+    // any other starts again. Not a modal or fullscreen one the customer has entered
+    // something in, which stays (clause 14.6). One whose placement or element went, or was
+    // swapped for another, goes back too.
     for (const shown of this.shown.values()) {
       const { delivery, stepId } = shown;
       const onPage = this.fitsPage(delivery, stepId);
@@ -1061,6 +1092,11 @@ export class Session {
       ) {
         if (onPage && anchor && shown.displayed) {
           this.redrawn.add(delivery.messageId);
+        }
+        // Not if a newer revision has come since: that one starts from its first step.
+        const isLatest = this.held.get(delivery.messageId)?.delivery === delivery;
+        if (isBannerOrInline(delivery) && shown.isPartWay && isLatest) {
+          this.partWay.set(delivery.messageId, shown);
         }
         shown.remove(false);
       }
@@ -1216,8 +1252,9 @@ export class Session {
     const { delivery } = held;
     let answer: ConfirmAnswer | undefined;
     try {
-      // Confirmed by Kirora as it answered: drawn at once, the first time.
-      if (held.confirmed) {
+      // Confirmed by Kirora as it answered: drawn at once, the first time. So is one part
+      // way through, confirmed when it first showed.
+      if (held.confirmed || this.partWay.has(delivery.messageId)) {
         held.confirmed = undefined;
         answer = { decision: 'show' };
       } else {
@@ -1329,7 +1366,7 @@ export class Session {
    */
   private show(delivery: Delivery): Promise<number | undefined> {
     // A banner or inline message is reported displayed once a visit (clause 15.2).
-    const oncePerVisit = ['banner', 'inline'].includes(delivery.display.mode);
+    const oncePerVisit = isBannerOrInline(delivery);
     // Back on its page after leaving it, it shows again without waiting (clause 14.3).
     this.timing.displayed(delivery.messageId);
     return new Promise((resolve) => {
@@ -1358,7 +1395,8 @@ export class Session {
           }
           resolve(snoozedFor);
         },
-        resume: this.resumes.get(delivery.messageId),
+        resume: this.resumeOf(delivery),
+        continues: this.partWay.get(delivery.messageId),
         fits: (stepId) => this.fitsPage(delivery, stepId),
         keep: (resume) => {
           this.resumes.set(delivery.messageId, resume);
@@ -1373,6 +1411,7 @@ export class Session {
           ),
       });
       this.shown.set(delivery.messageId, display);
+      this.partWay.delete(delivery.messageId);
     });
   }
 

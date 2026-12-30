@@ -159,6 +159,13 @@ workspace doesn't use in-app messages yet; it then stops until the tab closes. S
   the last one wins.
 - Calling `requestPushPermission()` or `setPushEnabled(true)` during `logout()` no
   longer registers the user who is signing out.
+- `logout()` is saved as soon as it's called, so closing the page before it's done no
+  longer loses it: the next page finishes it.
+- Events tracked while `identify()` waits for `fetchUserToken` go as the user it signs in,
+  not the user who was signed in before.
+- `identify()`, `logout()`, `setTrackingConsent()` and `destroy()` called from `beforeSend`
+  now act right after the event is tracked. Before, the event could go to a later user, or
+  stay on the device after consent was withdrawn.
 - With the script tag, `logLevel: 'none'` now also hides errors from calls the page made
   before the SDK loaded.
 

@@ -205,10 +205,14 @@ export class EventQueue {
    * go as `owner` or not at all, whoever signs in next or in another tab. One that
    * continued another user's session leaves that session out, so the two users' visits
    * aren't joined. Nothing moves once `stillSignedIn()` is false: another sign-in replaced
-   * this one while it waited for the lock. Returns their idempotency keys, for
+   * this one while it waited for the lock. With `only`, just those keys. Returns their idempotency keys, for
    * `release()`.
    */
-  adopt(owner: string, stillSignedIn: () => boolean): Promise<Set<string>> {
+  adopt(
+    owner: string,
+    stillSignedIn: () => boolean,
+    only?: ReadonlySet<string>,
+  ): Promise<Set<string>> {
     const ownSession = sessionOwner(owner);
 
     const withoutOthersSession = (adopted: StoredEvent): StoredEvent => {
@@ -225,7 +229,12 @@ export class EventQueue {
       return { ...adopted, event: { ...adopted.event, context } };
     };
 
-    return this.reassign(null, owner, () => stillSignedIn(), withoutOthersSession);
+    return this.reassign(
+      null,
+      owner,
+      ({ idempotencyKey }) => stillSignedIn() && (only?.has(idempotencyKey) ?? true),
+      withoutOthersSession,
+    );
   }
 
   /**
@@ -283,6 +292,23 @@ export class EventQueue {
     return this.keep(
       (stored) => stored.owner !== null || !keys.has(stored.event.idempotencyKey),
     );
+  }
+
+  /**
+   * Forgets what a user who signed out left: `subject`'s events and all waiting from
+   * before a sign-in. With `subject` not known, only those that continued a signed-in
+   * user's session, as a visitor's may still be theirs. Events tracked after `at` (epoch
+   * ms), when they signed out, stay for whoever signs in next.
+   */
+  clearSignedOut(subject: string | undefined, at: number): Promise<void> {
+    return this.keep(({ owner, sessionOwner, event }) => {
+      if (Date.parse(event.occurredAt) > at) {
+        return true;
+      }
+      return owner === null
+        ? subject === undefined && sessionOwner === undefined
+        : owner !== subject;
+    });
   }
 
   /** Forgets every event, and the count of writes kept beside them: nothing is left. */

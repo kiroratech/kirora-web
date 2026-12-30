@@ -12,6 +12,7 @@ import {
   color,
   colorVariables,
   contrast,
+  gradientColorAt,
   COVER_STYLE,
   CROSS,
   effectStyle,
@@ -43,6 +44,10 @@ export type RenderHandlers = ComponentHandlers & {
   close(outside: boolean): void;
   /** Whether the step takes taps yet: not while it has only just come in. */
   ready(): boolean;
+  /** The message can be seen now, its html documents loaded. */
+  shown(): void;
+  /** It has only just opened: taps that would close it do nothing (correction 26). */
+  isOpening(): boolean;
   /** The pointer or focus went into the message (`true`), or left it: for autoDismiss. */
   hold(inside: boolean): void;
   /** At least half of the message came into view (`true`), or left it (clause 15.2). */
@@ -307,7 +312,13 @@ export function drawMessage(
     modal.style.minHeight = `${44 + 2 * inset}px`;
   }
   tintOnInteraction(close, 'grey', '');
-  close.addEventListener('click', () => handlers.close(false));
+  /** A tap that closes it, unless it was meant for what was on screen before. */
+  const closeByTap = (outside: boolean) => {
+    if (!handlers.isOpening()) {
+      handlers.close(outside);
+    }
+  };
+  close.addEventListener('click', () => closeByTap(false));
   bar.append(close);
 
   const content = h(
@@ -388,12 +399,19 @@ export function drawMessage(
   }
   content.addEventListener('scroll', showScrollFade, { passive: true });
   const resized =
-    typeof ResizeObserver === 'function' ? new ResizeObserver(showScrollFade) : undefined;
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => {
+          showScrollFade();
+          // A gradient's colour behind the close symbol depends on the message's size.
+          paintClose();
+        })
+      : undefined;
   resized?.observe(content);
+  resized?.observe(modal);
   /** The current step as drawn. */
   let current: DrawnComponents | undefined;
-  /** The fill of the current step's root, behind the close control. */
-  let stepFill: string | undefined;
+  /** The fill, border and corners of the current step's root, drawn on the message. */
+  let stepBox: Box = {};
   drawStep(delivery.steps.find(({ id }) => id === firstStep) ?? delivery.steps[0]!);
   // Colours, shadow and close symbol follow a change of mode while it's open.
   const modeChanged = () => {
@@ -406,7 +424,7 @@ export function drawMessage(
   if (display.dismissOnOutsideTap) {
     backdrop.addEventListener('click', (event) => {
       if (event.target === backdrop) {
-        handlers.close(true);
+        closeByTap(true);
       }
     });
   }
@@ -533,6 +551,7 @@ export function drawMessage(
     }
     previousFocus = document.activeElement as HTMLElement | null;
     host.style.visibility = '';
+    handlers.shown();
     // The page behind can't be used until the message closes (clause 14.8): the
     // backdrop takes the pointer and the focus stays inside, and assistive technology
     // skips it. Other messages take no focus, and a banner is announced instead (16).
@@ -846,7 +865,7 @@ export function drawMessage(
     place();
     const outside = (event: Event) => {
       if (!event.composedPath().includes(host)) {
-        handlers.close(true);
+        closeByTap(true);
       }
     };
     const escape = (event: KeyboardEvent) => {
@@ -903,7 +922,7 @@ export function drawMessage(
     modal.style.borderRadius = filling
       ? ''
       : (px(box.borderRadius ?? (inline ? undefined : theme.borderRadius)) ?? '');
-    stepFill = box.backgroundColor;
+    stepBox = box;
     disc.style.background = under;
     paintClose();
     // Into the colour under any gradient, which is near enough at the foot.
@@ -1164,32 +1183,48 @@ export function drawMessage(
   }
 
   /**
-   * The close symbol in the colour of words on the step's fill: the text colour at 60%,
-   * or on a coloured fill such as the accent, whichever of the text and button text
-   * colours shows more, at 80%.
+   * The close symbol in a colour that shows on what is behind it (correction 24): the
+   * text colour at 60% on the theme's background; on any other colour or a gradient,
+   * whichever of the text and button text colours shows more, at 80%.
    */
   function paintClose(): void {
-    const onColor = closeColor(stepFill);
+    const colorName = closeColorName();
     // Never cleared: that would leave the browser's own button colour, which is light in
     // a dark colour scheme.
-    close.style.color = onColor ? `var(--k-${onColor})` : 'inherit';
-    cross.style.opacity = onColor ? '.8' : '.6';
+    close.style.color = colorName ? `var(--k-${colorName})` : 'inherit';
+    cross.style.opacity = colorName ? '.8' : '.6';
   }
 
-  /**
-   * On a root filled with a colour other than the background, the theme colour that
-   * shows more on it: the button text's or the text's. None on the background.
-   */
-  function closeColor(fill: string | undefined): 'buttonText' | 'text' | undefined {
-    if (!fill || fill === 'background') {
-      return undefined;
-    }
+  /** The theme colour that shows more behind the close symbol; none on the background. */
+  function closeColorName(): 'buttonText' | 'text' | undefined {
     const mode = colorMode.isDark() ? 'dark' : 'light';
     const hex = (name: string) =>
       name.startsWith('#') ? name : theme.colors[name]?.[mode];
-    const behind = hex(fill);
-    const [text, buttonText] = [hex('text'), hex('buttonText')];
+    const [text, buttonText, background] = ['text', 'buttonText', 'background'].map(hex);
+    const { backgroundColor = 'background', backgroundGradient } = stepBox;
+    let behind = hex(backgroundColor);
     if (!behind || !text || !buttonText) {
+      return undefined;
+    }
+    // Over the content, the round backing covers the gradient.
+    if (backgroundGradient && !over) {
+      const stops = backgroundGradient.stops.map(({ color: stop, at }) => ({
+        color: hex(stop),
+        at,
+      }));
+      if (!stops.every((stop): stop is Gradient['stops'][number] => !!stop.color)) {
+        // The browser draws no gradient with a colour the theme doesn't have.
+        return undefined;
+      }
+      behind = gradientColorAt(
+        { angle: backgroundGradient.angle, stops },
+        behind,
+        modal.clientWidth,
+        modal.clientHeight,
+        close.offsetLeft + close.offsetWidth / 2,
+        close.offsetTop + close.offsetHeight / 2,
+      );
+    } else if (behind.toLowerCase() === background?.toLowerCase()) {
       return undefined;
     }
     return contrast(buttonText, behind) > contrast(text, behind) ? 'buttonText' : 'text';
@@ -1214,7 +1249,7 @@ export function drawMessage(
       y: Math.max(0, (event.clientY - start!.y) * towards) * towards,
     });
     const onDown = (event: PointerEvent) => {
-      if (event.pointerType === 'mouse' || !closable) {
+      if (event.pointerType === 'mouse' || !closable || handlers.isOpening()) {
         return;
       }
       swallow = false;

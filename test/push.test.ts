@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
+  savedLogouts,
   fakeKirora,
   PUSH_APP_KEY,
   stubLocalStorage,
@@ -743,6 +744,131 @@ it('keeps push off when it is switched off during a sign-in the page is closed i
     kirora.destroy();
   }
 });
+
+it('finishes a logout on the next page when this one closes during its waits', async () => {
+  stubLocalStorage();
+  stubWebPush();
+  const server = fakeKirora();
+  const first = pushClient();
+  await first.identify(tokenFor('alice'));
+  first.destroy();
+  // It waits for a sign-in whose token hasn't come, and the page goes.
+  const closed = pushClient({ fetchUserToken: () => new Promise(() => undefined) });
+  void closed.identify();
+  void closed.logout();
+  closed.destroy();
+
+  const next = pushClient();
+  await next.identify(tokenFor('bob'));
+  expect(
+    server.handled
+      .filter(({ path }) => path.startsWith('/devices/'))
+      .map(({ method }) => method),
+  ).toEqual(['PUT', 'DELETE', 'PUT']);
+  expect(savedRegistration()).toBe('bob');
+  next.destroy();
+
+  // Done once: the page after it signs nobody out.
+  const after = pushClient();
+  await after.identify(tokenFor('bob'));
+  expect(server.handled.filter(({ method }) => method === 'DELETE')).toHaveLength(1);
+  after.destroy();
+});
+
+it('gives the next user nothing of one whose logout the page closed on, and takes nothing of theirs', async () => {
+  stubLocalStorage();
+  stubWebPush();
+  const server = fakeKirora((request) => request.path === '/events/batch');
+  const closed = pushClient({ fetchUserToken: () => new Promise(() => undefined) });
+  await closed.identify(tokenFor('alice'));
+  closed.track('Invoice Paid');
+  void closed.identify();
+  closed.track('While Fetching');
+  void closed.logout();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  closed.track('After Logout');
+  closed.destroy();
+  const saved = () =>
+    localStorage.getItem('kirora:events:kirora_pk_a@api.kirora.io') ?? '';
+  await vi.waitFor(() => expect(saved()).toContain('After Logout'));
+  // Bob signed in in another tab since, and has a report of his own waiting there.
+  const registration = JSON.parse(localStorage.getItem(REGISTRATION_KEY)!) as object;
+  localStorage.setItem(
+    REGISTRATION_KEY,
+    JSON.stringify({ ...registration, userSubject: 'bob' }),
+  );
+  const reportsKey = 'kirora:in-app-reports:kirora_pk_a@api.kirora.io';
+  const report = { type: 'answered' };
+  localStorage.setItem(
+    reportsKey,
+    JSON.stringify([
+      { owner: 'alice', report },
+      { owner: 'bob', report },
+    ]),
+  );
+
+  const next = pushClient();
+  void next.identify(tokenFor('bob'));
+  await vi.waitFor(() => expect(savedLogouts()).toEqual([]));
+  expect(saved()).not.toMatch(/Invoice Paid|While Fetching/);
+  // Tracked once Alice had signed out: Bob's.
+  expect(saved()).toContain('After Logout');
+  expect(localStorage.getItem(reportsKey)).toBe(
+    JSON.stringify([{ owner: 'bob', report }]),
+  );
+  expect(server.requests.filter(({ method }) => method === 'DELETE')).toHaveLength(0);
+  next.destroy();
+});
+
+it.each(['before', 'after'])(
+  'detaches a registration sent %s logout() whose answer the page closed on, once',
+  async (sent) => {
+    stubLocalStorage();
+    stubWebPush();
+    // Alice's registration reaches Kirora, but no answer comes back; the next page's first
+    // detachment fails.
+    let failing = 1;
+    const isRegistration = ({ method }: SentRequest) => method === 'PUT';
+    const server = fakeKirora(
+      (request) => request.user === 'alice' && isRegistration(request),
+    );
+    server.answerFirst = ({ method }) =>
+      method === 'DELETE' && failing-- > 0
+        ? Promise.resolve(new Response(null, { status: 503 }))
+        : undefined;
+    let signIn!: (token: string) => void;
+    const closed = pushClient({
+      fetchUserToken: () => new Promise((resolve) => (signIn = resolve)),
+    });
+    void closed.identify();
+    if (sent === 'after') {
+      void closed.logout();
+    }
+    signIn(tokenFor('alice'));
+    await vi.waitFor(() => expect(server.held).toHaveLength(1));
+    if (sent === 'before') {
+      void closed.logout();
+    }
+    closed.destroy();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const next = pushClient();
+    await next.identify(tokenFor('bob'));
+    // Bob's registration took the device over: a retry would detach him.
+    await vi.advanceTimersByTimeAsync(60_000);
+    vi.useRealTimers();
+    const changes = server.requests.filter(({ path }) => path.startsWith('/devices/'));
+    expect(changes.map(({ method, user }) => [method, user])).toEqual([
+      ['PUT', 'alice'],
+      ['DELETE', undefined],
+      ['PUT', 'bob'],
+    ]);
+    expect(changes[1]!.authorization).toMatch(/^Device /);
+    expect(changes[1]!.search).toBe('');
+    expect(localStorage.getItem(PENDING_DETACH_KEY)).toBeNull();
+    next.destroy();
+  },
+);
 
 it('finishes a detachment on the next page when this one closes before its answer', async () => {
   stubLocalStorage();

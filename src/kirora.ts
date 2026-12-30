@@ -4,6 +4,10 @@ import { asKiroraError, isTokenRefusal, KiroraError, UserTokenError } from './er
 import { EventDelivery } from './events/event-delivery.js';
 import { EventQueue, type QueuedEvent } from './events/event-queue.js';
 import { Identity, isUnnamedSubject, type SignedInUser } from './identity/identity.js';
+import {
+  UnfinishedLogouts,
+  type UnfinishedLogout,
+} from './identity/unfinished-logouts.js';
 import { ColorMode } from './in-app/color-mode.js';
 import { LazyInApp } from './in-app/lazy.js';
 import { STREAM_WAIT_MS } from './in-app/wanted.js';
@@ -20,12 +24,14 @@ import {
   type DeviceSecret,
 } from './tracking/installation-id.js';
 import {
+  eventTime,
   PAGE_VIEWED_EVENT,
   pageContext,
   watchNavigation,
   watchPageViews,
 } from './tracking/page-context.js';
 import { watchPageLifecycle } from './tracking/page-lifecycle.js';
+import { afterTracking, whileTracking } from './tracking/after-tracking.js';
 import { SESSION_KEEPALIVE_MS } from './tracking/session.js';
 import { Tracker } from './tracking/tracker.js';
 import type {
@@ -42,6 +48,7 @@ import type {
 } from './types.js';
 import { logger, type Log } from './utils/log.js';
 import { settledBy } from './utils/timeout.js';
+import { uuid } from './utils/uuid.js';
 
 /** A signed-in tab sends within minutes, so its events never wait this long. */
 const ORPHAN_EVENT_AGE_MS = 24 * 60 * 60_000;
@@ -50,6 +57,9 @@ const LOGOUT_DEADLINE_MS = 5_000;
 
 /** The events waiting from before sign-in, as `EventQueue.unboundKeys()` notes them. */
 type WaitingKeys = Awaited<ReturnType<EventQueue['unboundKeys']>>;
+
+/** A logout() of this client, and the events that waited from before sign-in at its call. */
+type LogoutUnderWay = { logout: UnfinishedLogout; waitingBefore: Promise<WaitingKeys> };
 
 /** What's noted when the queue can't be read: nothing to drop. */
 const NONE_WAITING: WaitingKeys = { all: new Set(), borrowed: new Set() };
@@ -66,6 +76,11 @@ export class Kirora {
   private readonly colorMode: ColorMode;
   /** Shared across subdomains, so `www.` and `app.` see the same device and session. */
   private readonly siteStorage: KeyValueStorage;
+  private readonly unfinishedLogouts: UnfinishedLogouts;
+  /** This client's logout() calls not done yet, by their number (see `signInCalls`). */
+  private readonly logoutsUnderWay = new Map<number, LogoutUnderWay>();
+  /** Ids of the logouts this client is finishing: its own, and those of closed pages. */
+  private readonly logoutsHandledHere = new Set<string>();
   private readonly queue: EventQueue;
   private readonly delivery: EventDelivery;
   private readonly consent: TrackingConsent;
@@ -156,6 +171,7 @@ export class Kirora {
       this.log,
     );
     const deviceId = () => installationId(this.siteStorage, this.installationIdKey);
+    const isLoggingOut = () => this.logoutsUnderWay.has(this.signInCalls);
     this.tracker = new Tracker({
       identity: this.identity,
       queue: this.queue,
@@ -164,6 +180,7 @@ export class Kirora {
       siteStorage: this.siteStorage,
       sessionKey: STORAGE_KEYS.session(namespace),
       deviceId,
+      isLoggingOut,
       trackSessions: options.trackSessions !== false,
       beforeSend:
         typeof options.beforeSend === 'function' ? options.beforeSend : undefined,
@@ -177,6 +194,7 @@ export class Kirora {
       options.push === true ? {} : options.push,
       deviceId,
       this.deviceSecret,
+      isLoggingOut,
       this.log,
     );
     this.taps = new NotificationTaps(this.log);
@@ -194,6 +212,9 @@ export class Kirora {
     // A detachment an earlier page left still being retried carries on.
     this.push.resumePendingDetach();
     void this.push.finishTurningOff();
+
+    this.unfinishedLogouts = new UnfinishedLogouts(storage, namespace);
+    this.finishLogouts();
 
     // Server rendering: nothing to watch, and nothing happens until identify().
     if (typeof document !== 'undefined') {
@@ -319,7 +340,11 @@ export class Kirora {
    * reported once), and `KiroraError` itself with no token and no `fetchUserToken`, or an
    * `apiUrl` that isn't an address. Other push registration errors are logged.
    */
-  async identify(userToken?: string): Promise<void> {
+  identify(userToken?: string): Promise<void> {
+    return afterTracking(() => this.signIn(userToken));
+  }
+
+  private async signIn(userToken: string | undefined): Promise<void> {
     if (this.destroyed) {
       return;
     }
@@ -382,21 +407,90 @@ export class Kirora {
    * page stays open.
    */
   logout(): Promise<void> {
-    return this.trackSignIn(this.signOut(++this.signInCalls));
+    return afterTracking(() => {
+      if (this.destroyed) {
+        return Promise.resolve();
+      }
+      const call = ++this.signInCalls;
+      const logout = {
+        id: uuid(),
+        subject: this.identity.user?.subject,
+        at: eventTime().getTime(),
+      };
+      // Saved first: the page may close during the waits.
+      this.unfinishedLogouts.save(logout);
+      this.push.detachIfPageCloses();
+      // The events waiting from before sign-in, noted now: events tracked during this
+      // logout aren't among them, and wait for the next user.
+      const waitingBefore = this.queue.unboundKeys().catch(() => NONE_WAITING);
+      this.logoutsUnderWay.set(call, { logout, waitingBefore });
+      return this.trackLogout(
+        logout,
+        this.signOut(call, waitingBefore).finally(() =>
+          this.logoutsUnderWay.delete(call),
+        ),
+      );
+    });
   }
 
-  private async signOut(call: number): Promise<void> {
-    if (this.destroyed) {
-      return;
+  /** Forgets logout `id` once `done`; not if destroy() cut it short, for the next client. */
+  private trackLogout({ id }: UnfinishedLogout, done: Promise<void>): Promise<void> {
+    this.logoutsHandledHere.add(id);
+    return this.trackSignIn(
+      done.finally(() => {
+        if (!this.destroyed) {
+          this.unfinishedLogouts.remove(id);
+        }
+      }),
+    );
+  }
+
+  /**
+   * Finishes the logouts a closed page left, before `signingIn` adopts any event or this
+   * browser is registered for them. One still under way in another tab is finished too, as
+   * nothing tells them apart.
+   */
+  private finishLogouts(signingIn?: SignedInUser): void {
+    for (const logout of this.unfinishedLogouts.list()) {
+      if (!this.logoutsHandledHere.has(logout.id)) {
+        void this.trackLogout(logout, this.finishLogout(logout, signingIn?.subject));
+      }
     }
+  }
+
+  /**
+   * Everything is asked for at once, ahead of what the sign-in asks for next. Only the
+   * outgoing user's goes, as someone else may be signed in in another tab; or, if that page
+   * didn't know who was signing out, what a logout() with nobody signed in clears. If it's
+   * they who sign in again (`signingIn`), only their events from before go. Never rejects.
+   */
+  private async finishLogout(
+    { subject, at }: UnfinishedLogout,
+    signingIn: string | undefined,
+  ): Promise<void> {
+    const cleared = this.queue
+      .clearSignedOut(subject, at)
+      .catch((error: unknown) => this.log('error', "Couldn't clear events", error));
+    if (subject === undefined || subject !== signingIn) {
+      if (subject === undefined) {
+        this.tracker.stopBorrowingSessions();
+      } else {
+        this.tracker.signedOut(subject);
+      }
+      this.cleanInApp({ signingOut: subject, stays: signingIn });
+      await this.push.detachBySecret(Date.now() + LOGOUT_DEADLINE_MS, subject);
+    }
+    await cleared;
+  }
+
+  private async signOut(
+    call: number,
+    waitingBefore: Promise<WaitingKeys>,
+  ): Promise<void> {
     // Every step stops being waited for at the deadline, and carries on in the background
     // if need be, in order: Kirora may not answer, and another tab, suspended, may hold
     // the queue's lock.
     const deadline = Date.now() + LOGOUT_DEADLINE_MS;
-
-    // The events waiting from before sign-in, noted now: events tracked during this
-    // logout aren't among them, and wait for the next user.
-    const waitingBefore = this.queue.unboundKeys().catch(() => NONE_WAITING);
 
     // Who this logout is for is decided by what came before it, never by an identify()
     // called after it.
@@ -511,7 +605,10 @@ export class Kirora {
    * are logged; the rest still go through.
    */
   track(name: string, properties: EventProperties = {}): void {
-    if (!this.destroyed) {
+    if (this.destroyed) {
+      return;
+    }
+    whileTracking(() => {
       this.tracker.track(name, properties);
       // Whatever the page passed, a message's trigger can't make track() throw.
       try {
@@ -519,12 +616,15 @@ export class Kirora {
       } catch {
         // Not an event a message can wait for.
       }
-    }
+    });
   }
 
   /** Tracks `Page Viewed`, for calling from your router instead of `trackPageViews`. */
   trackPageView(): void {
-    if (!this.destroyed) {
+    if (this.destroyed) {
+      return;
+    }
+    whileTracking(() => {
       this.tracker.trackPageView();
       // A message can wait for a page view, as for any event (format 10).
       try {
@@ -532,7 +632,7 @@ export class Kirora {
       } catch {
         // Not an event a message can wait for.
       }
-    }
+    });
   }
 
   /**
@@ -540,6 +640,13 @@ export class Kirora {
    * session, and the device id unless a push registration still needs it to detach.
    */
   setTrackingConsent(granted: boolean): void {
+    if (granted !== true) {
+      this.tracker.refuseBeingFiltered();
+    }
+    void afterTracking(() => Promise.resolve(this.answerTrackingConsent(granted)));
+  }
+
+  private answerTrackingConsent(granted: boolean): void {
     const newlyAllowed = this.consent.answer(granted === true);
     if (granted !== true) {
       this.delivery.cancel();
@@ -857,6 +964,10 @@ export class Kirora {
    * and sends nothing; events still waiting stay on the device for the next client.
    */
   destroy(): void {
+    void afterTracking(() => Promise.resolve(this.stop()));
+  }
+
+  private stop(): void {
     this.destroyed = true;
     // Forgetting the user stops work already under way for them, such as a sign-in
     // waiting for its token or a push registration, at its next step.
@@ -1023,6 +1134,18 @@ export class Kirora {
   /** Once signed in: adopt and send what waits, and register this browser for push. */
   private async onSignedIn(call: number): Promise<void> {
     const { user } = this.identity;
+    // The first logout() called since, which this sign-in was still under way for.
+    const [endedBy] = [...this.logoutsUnderWay]
+      .filter(([logoutCall]) => logoutCall > call)
+      .map(([, underWay]) => underWay);
+    if (user && !this.destroyed) {
+      if (endedBy) {
+        // It signs out this user, not the one signed in when it was called.
+        endedBy.logout.subject = user.subject;
+        this.unfinishedLogouts.save(endedBy.logout);
+      }
+      this.finishLogouts(user);
+    }
     this.makeInboxChanges(call - 1);
     // The new user's messages at once, and the previous user's gone: not after the events
     // below, which may wait on another tab.
@@ -1034,7 +1157,8 @@ export class Kirora {
     // unless Kirora refuses their token before accepting any request.
     if (user) {
       try {
-        await this.delivery.adopt(user);
+        // Never what was tracked after a logout(): that's the next user's.
+        await this.delivery.adopt(user, endedBy && (await endedBy.waitingBefore).all);
       } catch (error) {
         this.log('error', "Couldn't adopt events", error);
       }

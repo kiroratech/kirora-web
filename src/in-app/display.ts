@@ -15,7 +15,14 @@ import {
   type Step,
 } from './delivery.js';
 import type { InAppDependencies } from './dependencies.js';
-import { outcomeOf, problemOf, truncate, type Answer, type Entry } from './questions.js';
+import {
+  outcomeOf,
+  problemOf,
+  stillAsked,
+  truncate,
+  type Answer,
+  type Entry,
+} from './questions.js';
 import { mayOpen, withParameters } from './links.js';
 import { drawMessage } from './renderer.js';
 import type { NewReport, Report } from './reports.js';
@@ -27,8 +34,11 @@ const MAX_HTML_TRACKS = 10;
 /** How long a tour's step waits for its element, and how often it looks (correction 17). */
 export const ELEMENT_WAIT_MS = 5_000;
 const ELEMENT_POLL_MS = 250;
-/** After a change of step, activations are ignored this long (clause 14.8). */
-const STEP_SETTLE_MS = 300;
+/**
+ * Activations are ignored this long after a change of step (clause 14.8), and after the
+ * message opens (correction 26).
+ */
+const SETTLE_MS = 300;
 
 /** What a display needs from its session. */
 type DisplayHooks = {
@@ -49,6 +59,11 @@ type DisplayHooks = {
   followOn(componentId: string): void;
   /** Where it was left on another page, to go on from (correction 17). */
   resume?: Resume;
+  /**
+   * The display of this message that left the screen part way through, which this one is
+   * the rest of (correction 22).
+   */
+  continues?: Display;
   /** Whether step `stepId` may show on this page. */
   fits(stepId: string): boolean;
   /** Keeps where it is, or that it ended for the visit. */
@@ -61,17 +76,17 @@ type DisplayHooks = {
   noteDisplayed(): void;
 };
 
+/** How far a display has got, with what the customer entered. */
+type Progress = {
+  path: string[];
+  displayId: string;
+  locked: number;
+  completed: boolean;
+  entries: Record<string, Entry>;
+};
+
 /** Where a message was left, to go on from (see `Session.resumes`). */
-export type Resume =
-  | {
-      path: string[];
-      displayId: string;
-      locked: number;
-      completed: boolean;
-      entries: Record<string, Entry>;
-      ended?: never;
-    }
-  | { ended: true; path?: never };
+export type Resume = (Progress & { ended?: never }) | { ended: true; path?: never };
 
 export class Display {
   private readonly displayId: string;
@@ -108,15 +123,17 @@ export class Display {
   /** At least half of it is in view (clause 15.2). */
   private inView = false;
   /** The video events reported, so each is reported once a display. */
-  private readonly videoEvents = new Set<string>();
+  private readonly videoEvents: Set<string>;
   /** On screen: drawn, and its html documents loaded, if it has any (clause 17.4). */
   private revealed = false;
   private displayedTimer: ReturnType<typeof setTimeout> | undefined;
   /** Activations before this (`performance.now()`) are ignored (clause 14.8). */
   private settledAt = 0;
+  /** The customer's activations before this are ignored: it has only just opened. */
+  private openingUntil = 0;
   private isGone = false;
   /** `track` actions custom HTML asked for in this display. */
-  private htmlTracks = 0;
+  private htmlTracks: number;
 
   /**
    * autoDismiss time left (ms), the display's and the current step's own, which goes
@@ -136,18 +153,28 @@ export class Display {
     private readonly hooks: DisplayHooks,
   ) {
     // Where it was left on another page, the same display going on (correction 17).
-    const { resume } = hooks;
-    const left = resume && !resume.ended ? resume : undefined;
+    const { resume, continues } = hooks;
+    const saved = resume && !resume.ended ? resume : undefined;
+    const left = continues?.progress ?? saved;
     this.path = left ? [...left.path] : [delivery.steps[0]!.id];
     this.displayId = left?.displayId ?? uuid();
     this.locked = left?.locked ?? 0;
     this.completed = left?.completed ?? false;
-    this.entries = new Map(Object.entries(left?.entries ?? {}));
+    // A newer revision may ask less than the one these were entered in.
+    this.entries = new Map(stillAsked(delivery.steps, left?.entries ?? {}));
     // A tab looked at (`#tabs`) isn't something entered.
     this.entered = [...this.entries.keys()].some((key) => !key.startsWith('#'));
-    this.displayed = hooks.displayedBefore || Boolean(left);
+    this.displayed = continues?.displayed ?? (hooks.displayedBefore || Boolean(left));
+    this.htmlTracks = continues?.htmlTracks ?? 0;
+    this.videoEvents = new Set(continues?.videoEvents);
     this.displayTimeLeft = delivery.display.autoDismiss;
     this.stepTimeLeft = this.stepOf(this.stepId)?.autoDismiss;
+    if (continues) {
+      ({ displayTimeLeft: this.displayTimeLeft, stepTimeLeft: this.stepTimeLeft } =
+        continues);
+    }
+    // Read: otherwise each display would keep all those before it in memory.
+    hooks.continues = undefined;
     this.anchor = anchorOf(delivery, this.stepId);
     this.drawn = drawMessage(
       delivery,
@@ -167,6 +194,10 @@ export class Display {
         // Kept with the answers, but looking at another tab isn't entering anything.
         keep: (key, entry) => !this.stepShown || this.entries.set(key, entry),
         ready: () => this.ready,
+        shown: () => {
+          this.openingUntil = performance.now() + SETTLE_MS;
+        },
+        isOpening: () => this.isOpening,
         close: (outside) => {
           // A tap outside doesn't lose what the customer entered (clause 14.6).
           if (outside && this.entered) {
@@ -180,7 +211,7 @@ export class Display {
         countdownEnded: () => this.dismiss('autoDismiss'),
         // A choice that submits (submitOnChoose): seen first, however soon it's chosen.
         submit: () => {
-          if (this.ready) {
+          if (this.ready && !this.isOpening) {
             this.sendDisplayed();
             this.run([{ type: 'submit' }], { dismiss: false });
           }
@@ -224,7 +255,7 @@ export class Display {
       this.stepId,
     );
     // Going on in a display already reported. Otherwise it goes with `displayed`.
-    if (left) {
+    if (left && !continues) {
       this.report('stepViewed', { stepId: this.stepId });
     }
     document.addEventListener('visibilitychange', this.onVisibility);
@@ -249,6 +280,11 @@ export class Display {
     return !this.isGone && performance.now() >= this.settledAt;
   }
 
+  /** Only just on screen: a tap may be meant for what was there before (correction 26). */
+  private get isOpening(): boolean {
+    return performance.now() < this.openingUntil;
+  }
+
   /** Step `stepId`'s questions now: on tabs, only the panel showing's (correction 20). */
   private questionsOf(stepId: string | undefined): Question[] {
     const step = this.stepOf(stepId);
@@ -259,6 +295,17 @@ export class Display {
     return this.delivery.steps.find(({ id }) => id === stepId);
   }
 
+  /** With what was entered, for branches and going back. */
+  private get progress(): Progress {
+    const { path, displayId, locked, completed } = this;
+    const entries = Object.fromEntries(this.entries);
+    return { path: [...path], displayId, locked, completed, entries };
+  }
+
+  /** Past its first step, or with something entered: worth going on from. */
+  get isPartWay(): boolean {
+    return this.stepShown && (this.entered || this.path.length > 1);
+  }
   get stepId(): string {
     return this.path[this.path.length - 1]!;
   }
@@ -276,7 +323,7 @@ export class Display {
       this.sendAnswered();
     }
     clearTimeout(this.displayedTimer);
-    clearTimeout(this.autoTimer);
+    this.pauseCountDown();
     clearTimeout(this.expiryTimer);
     clearInterval(this.elementTimer);
     document.removeEventListener('visibilitychange', this.onVisibility);
@@ -368,11 +415,13 @@ export class Display {
 
   /**
    * Runs `actions` in order, stopping at one that fails or is blocked (clause 9.1). A
-   * click is reported only for the customer's own action (clause 17.4).
+   * click is reported only for the customer's own action (clause 17.4). `false` when the
+   * activation is ignored.
    */
-  private activate(componentId: string, actions: Action[], byCustomer = true): void {
-    if (!this.ready) {
-      return;
+  private activate(componentId: string, actions: Action[], byCustomer = true): boolean {
+    // What custom HTML does by itself as it loads still runs.
+    if (!this.ready || (byCustomer && this.isOpening)) {
+      return false;
     }
     const onlyDismiss = actions.length === 1 && actions[0]!.type === 'dismiss';
     if (onlyDismiss || byCustomer) {
@@ -388,6 +437,7 @@ export class Display {
       }
     }
     this.run(actions, { dismiss: false, componentId });
+    return true;
   }
 
   /**
@@ -557,10 +607,13 @@ export class Display {
     }
     // A document's script may ask for events without a tap: at most 10 a display
     // (correction 20).
-    if (action.type === 'track' && ++this.htmlTracks > MAX_HTML_TRACKS) {
+    const isTrack = action.type === 'track';
+    if (isTrack && this.htmlTracks >= MAX_HTML_TRACKS) {
       return;
     }
-    this.activate(componentId, [action], tapped);
+    if (this.activate(componentId, [action], tapped) && isTrack) {
+      this.htmlTracks++;
+    }
   }
 
   /**
@@ -678,10 +731,7 @@ export class Display {
     const { stepId, delivery, hooks } = this;
     // A message with steps on their own pages keeps where it is, for the visit.
     if (delivery.steps.some(({ pageRules }) => pageRules)) {
-      const { path, displayId, locked, completed } = this;
-      // With what was entered, for branches and going back.
-      const entries = Object.fromEntries(this.entries);
-      hooks.keep({ path: [...path], displayId, locked, completed, entries });
+      hooks.keep(this.progress);
     }
     this.stepShown = false;
     // Its time stops: it mustn't close by itself while the next step is awaited.
@@ -714,7 +764,7 @@ export class Display {
       // The step's own time starts as it shows; without one, the display's goes on.
       this.stepTimeLeft = this.stepOf(stepId)?.autoDismiss;
       this.countDown();
-      this.settledAt = performance.now() + STEP_SETTLE_MS;
+      this.settledAt = performance.now() + SETTLE_MS;
       this.report('stepViewed', { stepId });
       return true;
     };

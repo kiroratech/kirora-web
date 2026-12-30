@@ -1,7 +1,7 @@
 // What a customer entered in a question, and the answer it gives (Message Format clauses
 // 6.8, 6.9, 6.12, 10.1 and 10.2).
 
-import type { OptionValue, Question } from './delivery.js';
+import type { Component, OptionValue, Question, Step } from './delivery.js';
 
 /** What a control holds: the selected values, the text, or whether the box is ticked. */
 export type Entry = OptionValue[] | string | boolean;
@@ -31,6 +31,43 @@ export function truncate(text: string, max: number): string {
   }
   const cut = text.slice(0, max);
   return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+/** What `entries` hold for the questions, options and tabs that `steps` have. */
+export function stillAsked(
+  steps: Step[],
+  entries: Record<string, Entry>,
+): [string, Entry][] {
+  const kept = new Map<string, Entry>();
+  const keep = (key: string, fits: (entry: Entry) => boolean) => {
+    const entry = entries[key];
+    if (entry !== undefined && fits(entry)) {
+      kept.set(key, entry);
+    }
+  };
+  const isText = (entry: Entry) => typeof entry === 'string';
+  const look = (component: Component): void => {
+    if ('children' in component) {
+      component.children.forEach(look);
+    } else if (component.type === 'tabs') {
+      keep(component.key, Array.isArray);
+      component.tabs.forEach(({ children }) => children.forEach(look));
+    } else if (component.type === 'choicePicker') {
+      const { key, options } = component;
+      keep(
+        key,
+        (entry) =>
+          Array.isArray(entry) && options.some(({ value }) => entry.includes(value)),
+      );
+      options.forEach(({ text }) => text && keep(text.questionId, isText));
+    } else if (component.type === 'textField') {
+      keep(component.key, isText);
+    } else if (component.type === 'checkbox') {
+      keep(component.key, (entry) => typeof entry === 'boolean');
+    }
+  };
+  steps.forEach(({ root }) => look(root));
+  return [...kept];
 }
 
 /** The outcome of `entry` in `question`, reading numbers as `language` writes them. */

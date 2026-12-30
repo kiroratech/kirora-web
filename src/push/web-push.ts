@@ -118,6 +118,8 @@ export class WebPush {
   /** Detachments waiting to be retried, kept in memory only. */
   private readonly retries = new Set<ReturnType<typeof setTimeout>>();
   private destroyed = false;
+  /** A `PUT /devices` is on its way, so Kirora may or may not have the device. */
+  private awaitingAnswer = false;
   /** The user whose latest registration failed, so it can't be counted as registered. */
   private failedFor: SignedInUser | undefined;
 
@@ -128,6 +130,8 @@ export class WebPush {
     private readonly options: KiroraPushOptions | undefined,
     private readonly installationId: () => string,
     private readonly deviceSecret: Pick<DeviceSecret, 'make' | 'read'>,
+    /** The latest identify() or logout() call is a logout() still under way. */
+    private readonly isLoggingOut: () => boolean,
     private readonly log: Log,
   ) {
     this.registrationKey = STORAGE_KEYS.pushRegistration(api.namespace);
@@ -370,16 +374,54 @@ export class WebPush {
    * `PUT /devices/<installation id>` as `user`, with the browser's language and time zone
    * for push reports. No app or OS version: Kirora reads the user agent.
    */
-  private putDevice(
+  private async putDevice(
     user: SignedInUser,
     body: Record<string, unknown>,
   ): Promise<DeviceAnswer | undefined> {
-    return this.api.request<DeviceAnswer>('PUT', `/devices/${this.installationId()}`, {
-      as: user,
-      // The secret goes with every registration: it can detach the device later with
-      // nobody signed in.
-      body: { ...body, deviceSecret: this.deviceSecret.make(), ...localeAndTimezone() },
-    });
+    // The secret goes with every registration: it can detach the device later with
+    // nobody signed in.
+    const deviceSecret = this.deviceSecret.make();
+    // The device is this user's now, so an earlier one's has nothing left to detach.
+    this.forgetUnconditionalDetach();
+    this.awaitingAnswer = true;
+    if (this.isLoggingOut()) {
+      this.detachIfPageCloses();
+    }
+    try {
+      const answer = await this.api.request<DeviceAnswer>(
+        'PUT',
+        `/devices/${this.installationId()}`,
+        { as: user, body: { ...body, deviceSecret, ...localeAndTimezone() } },
+      );
+      // The registration is on record from here, for the logout to detach.
+      this.forgetUnconditionalDetach();
+      return answer;
+    } finally {
+      this.awaitingAnswer = false;
+    }
+  }
+
+  /**
+   * As logout() is called: a registration still waiting for its answer may have reached
+   * Kirora, so if this page closes first, the next one detaches the browser.
+   */
+  detachIfPageCloses(): void {
+    if (this.awaitingAnswer) {
+      this.keepPendingDetach({
+        installationId: this.installationId(),
+        deviceSecret: this.deviceSecret.read(),
+        lastSeenAt: undefined,
+        giveUpAt: Date.now() + CLEANUP_GIVE_UP_MS,
+      });
+    }
+  }
+
+  /** Without `lastSeenAt`, a detachment would undo a registration made since. */
+  private forgetUnconditionalDetach(): void {
+    const pending = readJson(this.storage, this.pendingDetachKey) as PendingDetach | null;
+    if (pending && !pending.lastSeenAt) {
+      this.forgetPendingDetach();
+    }
   }
 
   /**
@@ -485,6 +527,7 @@ export class WebPush {
       // Registered for someone else (another tab's sign-in took it over): not this
       // user's to detach, nor their subscription to cancel.
       if (last && last.userSubject !== user.subject) {
+        this.forgetUnconditionalDetach();
         return Promise.resolve();
       }
 
@@ -504,13 +547,14 @@ export class WebPush {
   /**
    * Detaches this browser's last registration with nobody signed in (a reload where the
    * app restored its own session), by this browser's device secret, unless its user is
-   * signed in in another tab and push is on. As `detach()` otherwise.
+   * signed in in another tab and push is on; or with `subject`, only if it's theirs. As
+   * `detach()` otherwise.
    */
-  detachBySecret(deadline?: number): Promise<void> {
+  detachBySecret(deadline?: number, subject?: string): Promise<void> {
     return this.oneAtATime(async () => {
       const last = this.lastRegistration();
       // No registration on record: nothing to detach.
-      if (!last?.userSubject) {
+      if (!last?.userSubject || (subject ?? last.userSubject) !== last.userSubject) {
         return;
       }
       // No secret: none was ever sent with a registration.
@@ -609,7 +653,13 @@ export class WebPush {
     first: boolean,
     deadline?: number,
   ): Promise<void> {
-    if (this.destroyed) {
+    // By secret and unconditional, it would undo a registration started since, in any tab.
+    const superseded =
+      !first &&
+      !cleanup.user &&
+      !cleanup.lastSeenAt &&
+      this.storage.getItem(this.pendingDetachKey) === null;
+    if (this.destroyed || superseded) {
       return;
     }
 
@@ -701,7 +751,9 @@ export class WebPush {
    * Keeps `cleanup` for a reload to carry on with, if a device secret can do it: the
    * user's token is never stored.
    */
-  private keepPendingDetach(cleanup: Cleanup): void {
+  private keepPendingDetach(
+    cleanup: Pick<Cleanup, 'installationId' | 'deviceSecret' | 'lastSeenAt' | 'giveUpAt'>,
+  ): void {
     if (!cleanup.deviceSecret) {
       return;
     }

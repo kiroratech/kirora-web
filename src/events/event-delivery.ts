@@ -104,12 +104,16 @@ export class EventDelivery {
 
   /**
    * Makes the events from before sign-in `user`'s, as they sign in. Given back if Kirora
-   * refuses their token before accepting any request.
+   * refuses their token before accepting any request. With `only`, just those keys.
    */
-  async adopt(user: SignedInUser): Promise<void> {
+  async adopt(user: SignedInUser, only?: ReadonlySet<string>): Promise<void> {
     // Nothing for a sign-in a later identify() or logout() replaced while this waited for
     // the lock: the events are for whoever is signed in by then.
-    const keys = await this.queue.adopt(user.subject, () => this.identity.user === user);
+    const keys = await this.queue.adopt(
+      user.subject,
+      () => this.identity.user === user,
+      only,
+    );
     this.adoption = keys.size > 0 ? { user, keys } : undefined;
   }
 
